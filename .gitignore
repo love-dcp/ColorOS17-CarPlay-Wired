@@ -1,0 +1,28 @@
+# build output
+bin/
+
+# keys / identities (never commit)
+keys/
+*.pem
+*.key
+*.p12
+
+# logs and captures
+logs/
+*.log
+*.ips
+*.pcap
+*.pcapng
+
+# local reference / third-party binaries
+ref/
+diplay/
+winplay_asar/
+*.apk
+*.so
+
+# editor / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
