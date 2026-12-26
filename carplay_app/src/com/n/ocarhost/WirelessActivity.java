@@ -168,6 +168,7 @@ public class WirelessActivity extends Activity implements WirelessController.Lis
         stop.setLabel("停止");
         stop.setTextSizeSp(13f);
         stop.setOnClickListener(v -> {
+            WirelessAirplayLauncher.stop();
             controller.stop();
             refreshDevices();
         });
@@ -419,11 +420,13 @@ public class WirelessActivity extends Activity implements WirelessController.Lis
                 + "\nident=" + endpoint.ident
                 + "\npublicKey=" + (endpoint.publicKey.length() > 32
                 ? endpoint.publicKey.substring(0, 32) + "…" : endpoint.publicKey)
-                + "\nAirPlay 会话（视频/音频/触控）下一步接入"));
+                + "\n正在启动无线 AirPlay 会话（视频/音频/触控）"));
+        WirelessAirplayLauncher.start(this, endpoint, this);
     }
 
     @Override
     protected void onDestroy() {
+        WirelessAirplayLauncher.stop();
         if (controller != null) controller.stop();
         super.onDestroy();
     }

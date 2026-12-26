@@ -2939,11 +2939,58 @@ static void usage(const char* argv0) {
             argv0);
 }
 
+static int run_wireless_airplay_mode(const std::string& host, uint16_t port,
+                                     const std::string& iface,
+                                     const std::string& btmac) {
+    install_signal_handlers();
+    AirPlaySessionConfig acfg;
+    acfg.state_dir = STATE_DIR;
+    acfg.ncm_ifname = iface;
+    acfg.bluetooth_mac = btmac;
+    acfg.target_host = host;
+    acfg.target_port = port;
+    acfg.enable_mdns = host.empty();
+    acfg.enable_discovery_probe = host.empty();
+    acfg.enable_screenrecord = true;
+    acfg.enable_touch_injection = true;
+    acfg.wait_for_ctrl_invite = false;
+    acfg.session_endpoint_file = std::string(STATE_DIR) + "/session_endpoint.txt";
+    acfg.logger = [](const std::string& line) {
+        log_msg("[AIRPLAY-WIFI] %s", line.c_str());
+    };
+    acfg.touch_observer = [](const TouchContact& c, int pw, int ph) {
+        log_msg("[TOUCH] slot=%d x=%.1f y=%.1f down=%d phone=%dx%d",
+                c.slot, c.x, c.y, c.down ? 1 : 0, pw, ph);
+    };
+    log_msg("wireless AirPlay mode: target=%s:%u iface=%s btmac=%s",
+            host.c_str(), (unsigned)port, iface.c_str(), btmac.c_str());
+    AirPlayCarPlaySession session(std::move(acfg));
+    if (!session.start()) {
+        log_msg("wireless AirPlay session start failed");
+        log_close();
+        return 1;
+    }
+    log_msg("wireless AirPlay session started ctrl_port=%u timing_port=%u",
+            (unsigned)session.local_ctrl_port(),
+            (unsigned)session.local_timing_port());
+    while (!g_terminate.load() && session.running()) {
+        usleep(200000);
+    }
+    session.stop();
+    log_msg("wireless AirPlay session stopped");
+    log_close();
+    return 0;
+}
+
 int main(int argc, char** argv) {
     bool selftest = false;
     bool selftest_rust = false;
     bool selftest_m3 = false;
     bool selftest_iphone = false;
+    std::string wireless_target;
+    std::string wireless_iface = "wlan0";
+    std::string wireless_btmac = "02:00:00:00:00:01";
+    bool wireless_mdns = false;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--trigger-role-switch-after-ms") == 0) {
             if (i + 1 >= argc) {
@@ -3035,6 +3082,25 @@ int main(int argc, char** argv) {
             ++i;
         } else if (strncmp(argv[i], "--selftest-airplay=", 19) == 0) {
             g_airplay_selftest_target = argv[i] + 19;
+        } else if (strcmp(argv[i], "--wireless-airplay") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "missing value for --wireless-airplay\n");
+                return 2;
+            }
+            wireless_target = argv[i + 1];
+            ++i;
+        } else if (strncmp(argv[i], "--wireless-airplay=", 19) == 0) {
+            wireless_target = argv[i] + 19;
+        } else if (strcmp(argv[i], "--wireless-mdns") == 0) {
+            wireless_mdns = true;
+        } else if (strcmp(argv[i], "--wireless-iface") == 0) {
+            if (i + 1 >= argc) return 2;
+            wireless_iface = argv[i + 1];
+            ++i;
+        } else if (strcmp(argv[i], "--wireless-bt-mac") == 0) {
+            if (i + 1 >= argc) return 2;
+            wireless_btmac = argv[i + 1];
+            ++i;
         } else if (strcmp(argv[i], "--help") == 0 ||
                    strcmp(argv[i], "-h") == 0) {
             usage(argv[0]);
@@ -3060,6 +3126,29 @@ int main(int argc, char** argv) {
     set_iap2_logger([](const std::string& line) {
         log_msg("[IAP2] %s", line.c_str());
     });
+
+    if (wireless_mdns || !wireless_target.empty()) {
+        if (wireless_mdns) {
+            return run_wireless_airplay_mode("", 0, wireless_iface, wireless_btmac);
+        }
+        size_t colon = wireless_target.rfind(':');
+        if (colon == std::string::npos || colon == 0 ||
+            colon + 1 >= wireless_target.size()) {
+            log_msg("invalid --wireless-airplay target: %s", wireless_target.c_str());
+            log_close();
+            return 2;
+        }
+        std::string whost = wireless_target.substr(0, colon);
+        int wport = atoi(wireless_target.substr(colon + 1).c_str());
+        if (wport <= 0 || wport > 65535) {
+            log_msg("invalid wireless port: %s", wireless_target.c_str());
+            log_close();
+            return 2;
+        }
+        int rc = run_wireless_airplay_mode(whost, (uint16_t)wport,
+                                           wireless_iface, wireless_btmac);
+        return rc;
+    }
 
     if (g_dump_usb) {
         int rc = run_usb_descriptor_dump();
