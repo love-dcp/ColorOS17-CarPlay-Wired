@@ -22,6 +22,12 @@ ROLE_NODE_2=/sys/devices/platform/soc/a600000.ssusb/mode
 ROLE_NODE_3=/sys/class/typec/port0/data_role
 
 mkdir -p "$CARPLAY_DIR" 2>/dev/null || true
+# Multiple teardown paths (start_carplay_wired trap, apk_session cleanup and
+# the OcarCastHost exit guard) can invoke this script at the same time.  They
+# used to interleave setprop/UDC writes and leave the gadget half-restored
+# (Windows then enumerates OPPO 22d9:2769 without an ADB interface).
+exec 9>"$CARPLAY_DIR/restore.lock" 2>/dev/null || true
+flock -w 20 9 2>/dev/null || true
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] [restore] $*" >> "$LOG_FILE" 2>/dev/null || true
     echo "[restore] $*"
@@ -71,7 +77,7 @@ esac
 case "$ORIG_IDPRODUCT" in
     0x18d1|0x18D1|0x05ac|0x05AC)
         ORIG_IDVENDOR="0x22d9"
-        ORIG_IDPRODUCT="0x2769"
+        ORIG_IDPRODUCT="0x2765"
         ;;
 esac
 case "$ORIG_USB_CONFIG" in
@@ -80,6 +86,16 @@ case "$ORIG_USB_CONFIG" in
         # Windows and adb.exe cannot see it; always restore the composite
         # mtp,adb mode instead.
         ORIG_USB_CONFIG="mtp,adb"
+        ;;
+esac
+# OPPO composite MTP+ADB uses PID 0x2765. The old saved state captured
+# 0x2769 (ADB-only single-interface mode); setting 0x2769 while init binds
+# mtp,adb leaves Windows with 22d9:2769 and no ADB interface. Force the
+# composite PID whenever restoring mtp,adb.
+case "$ORIG_USB_CONFIG" in
+    *mtp*adb*|*adb*mtp*)
+        ORIG_IDVENDOR="0x22d9"
+        ORIG_IDPRODUCT="0x2765"
         ;;
 esac
 
@@ -297,6 +313,8 @@ if [ -d "$GADGET" ]; then
 fi
 
 # Best-effort delayed adbd restart so the USB ADB transport reopens cleanly.
+# Close lock fd 9 in the background child so the next restore is not blocked
+# while this sleeps.
 (
     sleep 2
     state=$(getprop init.svc.adbd 2>/dev/null || echo "")
@@ -305,7 +323,7 @@ fi
     else
         start adbd 2>/dev/null || setprop ctl.start adbd 2>/dev/null || true
     fi
-) >/dev/null 2>&1 &
+) 9>&- >/dev/null 2>&1 &
 
 # Restore display/UI overrides used while streaming the Car+ / CarPlay UI.
 # Do NOT reset wm size/density here: the phone's resolution and density are
