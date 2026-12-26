@@ -16,6 +16,9 @@ $files = @(
     'src\com\n\ocarhost\SurfaceProvider.java',
     'src\com\n\ocarhost\RootBridge.java',
     'src\com\n\ocarhost\OcarCastHost.java',
+    'src\com\n\ocarhost\AudioCaptureHost.java',
+    'src\com\n\ocarhost\OverlayService.java',
+    'src\com\n\ocarhost\OverlayActivity.java',
     'src\com\oplus\ocar\connect\sdk\ocarmanager\CodecSurface.java',
     'src\com\oplus\ocar\connect\sdk\ocarmanager\DisplayCodecSize.java'
 )

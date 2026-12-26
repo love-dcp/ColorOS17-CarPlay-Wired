@@ -3,6 +3,7 @@
     package="com.n.ocarhost">
 
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
+<uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <application
         android:label="OCar Host"
@@ -23,6 +24,17 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".OverlayActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <service
+            android:name=".OverlayService"
+            android:exported="true" />
 
         <provider
             android:name=".SurfaceProvider"
