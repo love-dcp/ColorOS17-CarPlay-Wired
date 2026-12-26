@@ -219,6 +219,14 @@ public:
     bool native_airplay_mark_plan_modes(int64_t handle, std::string& event_out);
     bool native_airplay_keep_alive(int64_t handle, std::string& event_out);
     bool native_airplay_teardown(int64_t handle, std::string& event_out);
+    bool native_airplay_event_create(int64_t handle,
+                                     const std::vector<uint8_t>& write_key,
+                                     const std::vector<uint8_t>& read_key);
+    bool native_airplay_event_on_bytes(int64_t handle, const uint8_t* data,
+                                       size_t len, std::string& events_json);
+    bool native_airplay_event_take_outbound(int64_t handle,
+                                            std::vector<uint8_t>& out);
+    void native_airplay_assert_modes_control(int64_t handle);
     bool native_set_log_file(const std::string& path);
     bool native_take_logs(std::vector<uint8_t>& out);
 

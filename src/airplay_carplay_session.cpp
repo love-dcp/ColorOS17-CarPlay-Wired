@@ -64,6 +64,26 @@ uint64_t ntp_now_u64() {
     return (secs << 32) | (frac & 0xFFFFFFFFULL);
 }
 
+int64_t now_mono_ns() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<int64_t>(ts.tv_sec) * 1000000000LL +
+           static_cast<int64_t>(ts.tv_nsec);
+}
+
+// Session-fixed NTP epoch anchor (fw: NTPClockSetEpoch): NTP_1900 seconds =
+// wall_secs + 2208988800 - monotonic_secs.  Video PTS are CLOCK_MONOTONIC ns;
+// the Rust session adds this anchor so frame timestamps land in the same
+// NTP domain as the UDP timing replies.
+int32_t ntp_epoch_anchor_now() {
+    struct timespec rt;
+    struct timespec mo;
+    clock_gettime(CLOCK_REALTIME, &rt);
+    clock_gettime(CLOCK_MONOTONIC, &mo);
+    return static_cast<int32_t>(static_cast<int64_t>(rt.tv_sec) +
+                                2208988800LL - static_cast<int64_t>(mo.tv_sec));
+}
+
 int32_t epoch_ntp_secs_now() {
     time_t now = time(nullptr);
     uint32_t v = static_cast<uint32_t>(now) + 2208988800u;
@@ -268,6 +288,72 @@ bool read_until_headers(int fd, std::string& buf, int timeout_ms) {
 
 int connect_tcp_timeout(const std::string& host, uint16_t port,
                         int timeout_ms) {
+    // Link-local IPv6 with explicit interface scope ("fe80::...%usb0"):
+    // parse it ourselves, bind the socket to the device (SO_BINDTODEVICE)
+    // and connect directly.  On Android an unbound/unmarked socket falls to
+    // the "from all unreachable" policy rule (ENETUNREACH, no packet sent)
+    // even when a main-table route exists; binding to the device lets the
+    // per-oif rule ("oif <dev> lookup main", added by the daemon in
+    // activate_network_interface) match.
+    const size_t pct = host.find('%');
+    if (pct != std::string::npos) {
+        std::string addr = host.substr(0, pct);
+        std::string scope = host.substr(pct + 1);
+        struct in6_addr a6;
+        if (inet_pton(AF_INET6, addr.c_str(), &a6) == 1) {
+            unsigned ifindex = if_nametoindex(scope.c_str());
+            if (ifindex == 0) {
+                errno = ENODEV;
+                return -1;
+            }
+            struct sockaddr_in6 sa;
+            std::memset(&sa, 0, sizeof(sa));
+            sa.sin6_family = AF_INET6;
+            sa.sin6_port = htons(port);
+            sa.sin6_addr = a6;
+            sa.sin6_scope_id = ifindex;
+            int fd = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
+            if (fd < 0) return -1;
+            if (setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, scope.c_str(),
+                           static_cast<socklen_t>(scope.size() + 1)) < 0) {
+                // best effort: the oif ip rule also matches via sin6_scope_id
+            }
+            set_nonblocking(fd, true);
+            int rc = connect(fd, reinterpret_cast<struct sockaddr*>(&sa),
+                             sizeof(sa));
+            if (rc == 0) {
+                set_nonblocking(fd, false);
+                set_tcp_nodelay(fd);
+                return fd;
+            }
+            if (errno == EINPROGRESS) {
+                struct pollfd pfd;
+                pfd.fd = fd;
+                pfd.events = POLLOUT;
+                pfd.revents = 0;
+                int pr = poll(&pfd, 1, timeout_ms);
+                if (pr > 0) {
+                    int err = 0;
+                    socklen_t elen = sizeof(err);
+                    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &elen) == 0 &&
+                        err == 0) {
+                        set_nonblocking(fd, false);
+                        set_tcp_nodelay(fd);
+                        return fd;
+                    }
+                    if (err == 0) err = ECONNREFUSED;
+                    errno = err;
+                } else if (pr == 0) {
+                    errno = ETIMEDOUT;
+                }
+            }
+            int e = errno;
+            close(fd);
+            errno = e;
+            return -1;
+        }
+    }
+
     struct addrinfo hints;
     std::memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;
@@ -276,7 +362,10 @@ int connect_tcp_timeout(const std::string& host, uint16_t port,
     std::snprintf(portbuf, sizeof(portbuf), "%u",
                   static_cast<unsigned>(port));
     struct addrinfo* res = nullptr;
-    if (getaddrinfo(host.c_str(), portbuf, &hints, &res) != 0) return -1;
+    if (getaddrinfo(host.c_str(), portbuf, &hints, &res) != 0) {
+        errno = ENOENT;
+        return -1;
+    }
     int out_fd = -1;
     for (struct addrinfo* ai = res; ai != nullptr; ai = ai->ai_next) {
         int fd = socket(ai->ai_family, ai->ai_socktype | SOCK_CLOEXEC,
@@ -304,6 +393,9 @@ int connect_tcp_timeout(const std::string& host, uint16_t port,
                     out_fd = fd;
                     break;
                 }
+                if (err != 0) errno = err;
+            } else if (pr == 0) {
+                errno = ETIMEDOUT;
             }
         }
         close(fd);
@@ -1276,6 +1368,13 @@ struct CardeckAirplayNative::Impl {
     jstring (*fn_airplay_mark_plan_modes)(JNIEnv*, jobject, jlong) = nullptr;
     jstring (*fn_airplay_keep_alive)(JNIEnv*, jobject, jlong) = nullptr;
     jstring (*fn_airplay_teardown)(JNIEnv*, jobject, jlong) = nullptr;
+    jint (*fn_airplay_event_create)(JNIEnv*, jobject, jlong, jbyteArray,
+                                    jbyteArray) = nullptr;
+    jstring (*fn_airplay_event_on_bytes)(JNIEnv*, jobject, jlong,
+                                         jbyteArray) = nullptr;
+    jbyteArray (*fn_airplay_event_take_outbound)(JNIEnv*, jobject, jlong) =
+        nullptr;
+    void (*fn_airplay_assert_modes_control)(JNIEnv*, jobject, jlong) = nullptr;
     void (*fn_set_log_file)(JNIEnv*, jobject, jstring) = nullptr;
     jbyteArray (*fn_take_logs)(JNIEnv*, jobject) = nullptr;
 };
@@ -1413,6 +1512,14 @@ bool CardeckAirplayNative::load(const std::string& path) {
                      CARPLAY_JNI_PREFIX "nativeAirplayKeepAlive");
     CARPLAY_LOAD_OPT(impl_->fn_airplay_teardown,
                      CARPLAY_JNI_PREFIX "nativeAirplayTeardown");
+    CARPLAY_LOAD_OPT(impl_->fn_airplay_event_create,
+                     CARPLAY_JNI_PREFIX "nativeAirplayEventCreate");
+    CARPLAY_LOAD_OPT(impl_->fn_airplay_event_on_bytes,
+                     CARPLAY_JNI_PREFIX "nativeAirplayEventOnBytes");
+    CARPLAY_LOAD_OPT(impl_->fn_airplay_event_take_outbound,
+                     CARPLAY_JNI_PREFIX "nativeAirplayEventTakeOutbound");
+    CARPLAY_LOAD_OPT(impl_->fn_airplay_assert_modes_control,
+                     CARPLAY_JNI_PREFIX "nativeAirplayAssertModesControl");
     CARPLAY_LOAD_OPT(impl_->fn_set_log_file,
                      CARPLAY_JNI_PREFIX "nativeSetLogFile");
     CARPLAY_LOAD_OPT(impl_->fn_take_logs,
@@ -1478,6 +1585,10 @@ void CardeckAirplayNative::unload() {
     impl_->fn_airplay_mark_plan_modes = nullptr;
     impl_->fn_airplay_keep_alive = nullptr;
     impl_->fn_airplay_teardown = nullptr;
+    impl_->fn_airplay_event_create = nullptr;
+    impl_->fn_airplay_event_on_bytes = nullptr;
+    impl_->fn_airplay_event_take_outbound = nullptr;
+    impl_->fn_airplay_assert_modes_control = nullptr;
     impl_->fn_set_log_file = nullptr;
     impl_->fn_take_logs = nullptr;
 }
@@ -1900,6 +2011,91 @@ bool CardeckAirplayNative::native_airplay_take_outbound(
         impl_->env.clear_exception();
     }
     return ok;
+}
+
+bool CardeckAirplayNative::native_airplay_event_create(
+    int64_t handle, const std::vector<uint8_t>& write_key,
+    const std::vector<uint8_t>& read_key) {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    if (impl_->lib == nullptr || impl_->fn_airplay_event_create == nullptr)
+        return false;
+    impl_->env.clear_exception();
+    jbyteArray wk = impl_->env.new_byte_array(write_key);
+    jbyteArray rk = impl_->env.new_byte_array(read_key);
+    jint r = impl_->fn_airplay_event_create(impl_->env.jni_env(), nullptr,
+                                            static_cast<jlong>(handle), wk,
+                                            rk);
+    bool ok = false;
+    if (!impl_->env.has_exception()) {
+        ok = (r == 1);
+    } else {
+        impl_->last_error = impl_->env.exception_message();
+        impl_->env.clear_exception();
+    }
+    jni_delete_local(impl_->env, wk);
+    jni_delete_local(impl_->env, rk);
+    return ok;
+}
+
+bool CardeckAirplayNative::native_airplay_event_on_bytes(
+    int64_t handle, const uint8_t* data, size_t len, std::string& events_json) {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    if (impl_->lib == nullptr || impl_->fn_airplay_event_on_bytes == nullptr)
+        return false;
+    impl_->env.clear_exception();
+    std::vector<uint8_t> bytes;
+    if (data != nullptr && len > 0) bytes.assign(data, data + len);
+    jbyteArray in = impl_->env.new_byte_array(bytes);
+    jstring r = impl_->fn_airplay_event_on_bytes(
+        impl_->env.jni_env(), nullptr, static_cast<jlong>(handle), in);
+    bool ok = false;
+    if (!impl_->env.has_exception()) {
+        ok = true;
+        if (r != nullptr) {
+            events_json = impl_->env.string_data(r);
+            jni_delete_local(impl_->env, r);
+        }
+    } else {
+        impl_->last_error = impl_->env.exception_message();
+        impl_->env.clear_exception();
+    }
+    jni_delete_local(impl_->env, in);
+    return ok;
+}
+
+bool CardeckAirplayNative::native_airplay_event_take_outbound(
+    int64_t handle, std::vector<uint8_t>& out) {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    if (impl_->lib == nullptr ||
+        impl_->fn_airplay_event_take_outbound == nullptr)
+        return false;
+    impl_->env.clear_exception();
+    jbyteArray r = impl_->fn_airplay_event_take_outbound(
+        impl_->env.jni_env(), nullptr, static_cast<jlong>(handle));
+    bool ok = false;
+    if (!impl_->env.has_exception() && r != nullptr) {
+        out = impl_->env.byte_array_data(r);
+        ok = !out.empty();
+        jni_delete_local(impl_->env, r);
+    } else if (impl_->env.has_exception()) {
+        impl_->last_error = impl_->env.exception_message();
+        impl_->env.clear_exception();
+    }
+    return ok;
+}
+
+void CardeckAirplayNative::native_airplay_assert_modes_control(int64_t handle) {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    if (impl_->lib == nullptr ||
+        impl_->fn_airplay_assert_modes_control == nullptr)
+        return;
+    impl_->env.clear_exception();
+    impl_->fn_airplay_assert_modes_control(impl_->env.jni_env(), nullptr,
+                                           static_cast<jlong>(handle));
+    if (impl_->env.has_exception()) {
+        impl_->last_error = impl_->env.exception_message();
+        impl_->env.clear_exception();
+    }
 }
 
 void CardeckAirplayNative::native_airplay_set_identity_ex(
@@ -2561,6 +2757,14 @@ struct AirPlayCarPlaySession::Impl {
     std::atomic<uint16_t> local_ctrl_port{0};
     std::atomic<uint16_t> local_timing_port{0};
     std::atomic<bool> hardware_active{false};
+    std::atomic<int32_t> ntp_epoch_anchor{0};
+    std::mutex data_tx_mu;
+    // Real hardware-video pipeline state: VideoConfig must be built from the
+    // SPS/PPS of the actual screenrecord stream (not the fallback stream),
+    // and every AirPlay video message must carry one complete access unit.
+    std::atomic<bool> hw_config_sent{false};
+    std::atomic<bool> hw_failed{false};
+    std::atomic<bool> fallback_config_sent{false};
 
     std::mutex state_mu;
     std::string last_ctrl_kind;
@@ -2830,6 +3034,12 @@ struct AirPlayCarPlaySession::Impl {
         auto& native = cardeck_airplay_native();
         if (!native.loaded()) return run_rtsp_session(host, port);
         if (!load_or_create_identity()) return false;
+        // Session-fixed NTP anchor for video PTS (see ntp_epoch_anchor_now).
+        ntp_epoch_anchor.store(ntp_epoch_anchor_now());
+        hw_config_sent.store(false);
+        hw_failed.store(false);
+        fallback_config_sent.store(false);
+        logf("airplay: ntp epoch anchor=%d", (int)ntp_epoch_anchor.load());
         {
             static bool rust_log_configured = false;
             if (!rust_log_configured) {
@@ -2860,8 +3070,9 @@ struct AirPlayCarPlaySession::Impl {
 
         int fd = connect_tcp_timeout(host, port, 1500);
         if (fd < 0) {
-            logf("airplay: connect %s:%u failed", host.c_str(),
-                 static_cast<unsigned>(port));
+            int e = errno;
+            logf("airplay: connect %s:%u failed (errno=%d %s)", host.c_str(),
+                 static_cast<unsigned>(port), e, strerror(e));
             return false;
         }
         set_tcp_nodelay(fd);
@@ -2927,6 +3138,19 @@ struct AirPlayCarPlaySession::Impl {
         uint16_t data_port = 0;
         int dfd = -1;
 
+        // Event channel (SETUP controlSetup eventPort) + modesChanged state.
+        uint16_t event_port = 0;
+        int event_fd = -1;
+        std::atomic<bool> event_stop{false};
+        std::thread event_thread;
+        std::mutex event_tx_mu;
+        std::vector<uint8_t> events_write_key;
+        std::vector<uint8_t> events_read_key;
+        bool event_channel_connected = false;
+        bool control_setup_received = false;
+        int64_t control_setup_at_ms = 0;
+        bool stream_modes_asserted = false;
+
         auto drain = [&]() -> bool {
             for (;;) {
                 std::vector<uint8_t> out;
@@ -2956,14 +3180,27 @@ struct AirPlayCarPlaySession::Impl {
             screen_connected.store(true);
             logf("airplay: screen data stream connected %s:%d", host.c_str(),
                  dport);
-            auto sps_pps = airplay_fallback_sps_pps_annexb();
-            auto config = build_config_packet(sps_pps);
-            if (!send_all_timeout(d, config.data(), config.size(), 2000)) {
-                logf("airplay: VideoConfig frame send failed");
-                return false;
+            if (!cfg.enable_screenrecord) {
+                auto sps_pps = airplay_fallback_sps_pps_annexb();
+                auto config = build_config_packet(sps_pps);
+                bool sent_cfg = false;
+                if (d >= 0) {
+                    std::lock_guard<std::mutex> tx_lk(data_tx_mu);
+                    sent_cfg = send_all_timeout(d, config.data(), config.size(),
+                                                2000);
+                }
+                if (!sent_cfg) {
+                    logf("airplay: VideoConfig frame send failed");
+                    return false;
+                }
+                logf("airplay: VideoConfig frame sent (%zu bytes)",
+                     config.size());
+                auto idr = airplay_fallback_idr_annexb();
+                send_video_annexb(idr, now_mono_ns());
+            } else {
+                logf("airplay: data stream ready, waiting for screenrecord "
+                     "SPS/PPS before sending VideoConfig (real H.264 stream)");
             }
-            auto idr = airplay_fallback_idr_annexb();
-            send_video_annexb(idr, now_realtime_ns());
             return true;
         };
 
@@ -2987,6 +3224,104 @@ struct AirPlayCarPlaySession::Impl {
             native.native_airplay_mark_plan_modes(h, mev);
             drain();
             logf("airplay: SetupPlan streamType=110 sent");
+        };
+
+        auto pump_event_outbound = [&]() {
+            if (event_fd < 0) return;
+            std::lock_guard<std::mutex> lk(event_tx_mu);
+            for (;;) {
+                std::vector<uint8_t> out;
+                if (!native.native_airplay_event_take_outbound(h, out)) break;
+                if (!send_all_timeout(event_fd, out.data(), out.size(), 1500)) {
+                    logf("airplay: event channel write failed (%s)",
+                         strerror(errno));
+                    break;
+                }
+                logf("airplay: event channel tx %zu bytes", out.size());
+            }
+        };
+
+        auto connect_event_channel = [&]() -> bool {
+            if (event_channel_connected) return true;
+            if (event_port == 0) {
+                logf("airplay: controlSetup has no eventPort; skip event "
+                     "channel");
+                return false;
+            }
+            int efd = connect_tcp_timeout(host, event_port, 1500);
+            if (efd < 0) {
+                logf("airplay: event channel connect %s:%u failed (errno=%d %s)",
+                     host.c_str(), static_cast<unsigned>(event_port), errno,
+                     strerror(errno));
+                return false;
+            }
+            set_tcp_nodelay(efd);
+            bool created = native.native_airplay_event_create(
+                h, events_write_key, events_read_key);
+            logf("airplay: event channel connected %s:%u (created=%d "
+                 "eventsWrite=%zu eventsRead=%zu)",
+                 host.c_str(), static_cast<unsigned>(event_port),
+                 created ? 1 : 0, events_write_key.size(),
+                 events_read_key.size());
+            if (!created) {
+                close(efd);
+                return false;
+            }
+            event_fd = efd;
+            event_channel_connected = true;
+            event_thread = std::thread([&, efd]() {
+                uint8_t ebuf[8192];
+                while (!event_stop.load() && running.load()) {
+                    struct pollfd epfd;
+                    epfd.fd = efd;
+                    epfd.events = POLLIN;
+                    epfd.revents = 0;
+                    int epr = poll(&epfd, 1, 200);
+                    if (epr <= 0) {
+                        pump_event_outbound();
+                        continue;
+                    }
+                    ssize_t en = recv(efd, ebuf, sizeof(ebuf), 0);
+                    if (en <= 0) {
+                        if (en == 0)
+                            logf("airplay: event channel closed by peer");
+                        else
+                            logf("airplay: event channel recv error (%s)",
+                                 strerror(errno));
+                        break;
+                    }
+                    std::string ej;
+                    if (native.native_airplay_event_on_bytes(
+                            h, ebuf, static_cast<size_t>(en), ej)) {
+                        if (!ej.empty()) {
+                            logf("airplay: event-channel %zu bytes: %.420s",
+                                 ej.size(), ej.c_str());
+                        }
+                        pump_event_outbound();
+                    } else {
+                        logf("airplay: event onBytes failed (%s)",
+                             native.last_error().c_str());
+                    }
+                }
+            });
+            return true;
+        };
+
+        // Post-/setup sequence: the Rust pump auto-sends GET /info after the
+        // SETUP /setup response.  Wait for that info event, then open the
+        // event channel, assert modesChanged (screen ownership), and finally
+        // run SetupPlan so the wire order is GET /info 200 -> SETUP stream
+        // 200 -> RECORD 200.
+        auto begin_post_info_setup = [&]() {
+            if (screen_requested) return;
+            connect_event_channel();
+            if (event_channel_connected) {
+                native.native_airplay_assert_modes_control(h);
+                pump_event_outbound();
+                logf("airplay: modesChanged sent (control channel, screen "
+                     "ownership declared)");
+            }
+            request_screen_stream();
         };
 
         // Handles one event JSON from the session pump.  Returns true when the
@@ -3021,6 +3356,13 @@ struct AirPlayCarPlaySession::Impl {
                              pev.c_str());
                     }
                     drain();
+                } else if (setup_sent && control_setup_received &&
+                           !screen_requested) {
+                    // Post-/setup GET /info 200 event: now safe to open the
+                    // event channel, assert modes and send SetupPlan.
+                    logf("airplay: post-setup info event received -> event "
+                         "channel + modesChanged + SetupPlan");
+                    begin_post_info_setup();
                 }
             } else if (type == "done") {
                 const std::string rid = json_opt_string(ev, "identifier");
@@ -3039,6 +3381,22 @@ struct AirPlayCarPlaySession::Impl {
                 logf("airplay: pair done keys writeKey=%s eventsWrite=%s",
                      json_opt_string(ev, "writeKey").substr(0, 16).c_str(),
                      json_opt_string(ev, "eventsWriteKey").substr(0, 16).c_str());
+                {
+                    const std::string ew =
+                        json_opt_string(ev, "eventsWriteKey");
+                    const std::string er =
+                        json_opt_string(ev, "eventsReadKey");
+                    if (!ew.empty() && !er.empty() &&
+                        hex_str_to_bytes(ew, events_write_key) &&
+                        hex_str_to_bytes(er, events_read_key)) {
+                        logf("airplay: events keys parsed write=%zu read=%zu",
+                             events_write_key.size(),
+                             events_read_key.size());
+                    } else {
+                        logf("airplay: events keys absent/empty (plaintext "
+                             "event channel)");
+                    }
+                }
                 start_setup_auto();
             } else if (type == "reconnectRequired") {
                 logf("airplay: pair-setup 403 -> car already trusts iAP2; "
@@ -3047,8 +3405,16 @@ struct AirPlayCarPlaySession::Impl {
                 restart_requested = true;
                 return true;
             } else if (type == "controlSetup") {
-                logf("airplay: controlSetup event; sending screen stream plan");
-                if (setup_sent) request_screen_stream();
+                const int ep = json_opt_int(ev, "eventPort", 0);
+                if (ep > 0 && ep <= 65535)
+                    event_port = static_cast<uint16_t>(ep);
+                control_setup_received = true;
+                control_setup_at_ms = now_mono_ms();
+                logf("airplay: controlSetup event; eventPort=%u timingPort=%d "
+                     "keepAlivePort=%d -> waiting for post-setup /info event",
+                     static_cast<unsigned>(event_port),
+                     json_opt_int(ev, "timingPort", 0),
+                     json_opt_int(ev, "keepAlivePort", 0));
             } else if (type == "streamSetup") {
                 const int st = json_opt_int(ev, "streamType", 0);
                 const int dp = json_opt_int(ev, "dataPort", 0);
@@ -3095,6 +3461,8 @@ struct AirPlayCarPlaySession::Impl {
 
         uint8_t buf[8192];
         int64_t last_keepalive = now_mono_ms();
+        int64_t last_data_keepalive = 0;
+        int data_keepalive_logged = 0;
         int64_t last_frame = now_mono_ms();
         int64_t last_log_drain = 0;
         const int keep_ms =
@@ -3134,12 +3502,52 @@ struct AirPlayCarPlaySession::Impl {
             }
             if (!alive) break;
             const int64_t now = now_mono_ms();
-            if (!hardware_active.load() && dfd >= 0 && now - last_frame >= 33) {
-                last_frame = now;
-                auto idr = airplay_fallback_idr_annexb();
-                if (!send_video_annexb(idr, now_realtime_ns())) {
-                    logf("airplay: screen frame send failed");
-                    break;
+            // Watchdog: if the Rust post-/setup GET /info response produced
+            // no info event within 2.5 s, proceed anyway (SetupPlan is after
+            // /setup + pairing; waiting forever would stall the session).
+            if (setup_sent && control_setup_received && !screen_requested &&
+                now - control_setup_at_ms > 2500) {
+                logf("airplay: post-setup /info event missing after 2.5s -> "
+                     "proceeding with event channel + SetupPlan");
+                begin_post_info_setup();
+            }
+            // Reference flow re-asserts modesChanged when the first video
+            // frame is sent (CarPlay start x2), after the initial declaration.
+            if (event_channel_connected && !stream_modes_asserted &&
+                frames_sent.load() > 0) {
+                stream_modes_asserted = true;
+                native.native_airplay_assert_modes_control(h);
+                pump_event_outbound();
+                logf("airplay: modesChanged re-asserted on first video frame");
+            }
+            if ((!cfg.enable_screenrecord || hw_failed.load()) && dfd >= 0) {
+                // Hardware screenrecord failed before sending any config:
+                // switch to the fallback stream once, with its own VideoConfig.
+                if (cfg.enable_screenrecord && hw_failed.load() &&
+                    !fallback_config_sent.exchange(true)) {
+                    auto sps_pps = airplay_fallback_sps_pps_annexb();
+                    auto config = build_config_packet(sps_pps);
+                    bool cfgsent = false;
+                    {
+                        std::lock_guard<std::mutex> tx_lk(data_tx_mu);
+                        cfgsent = send_all_timeout(dfd, config.data(),
+                                                   config.size(), 2000);
+                    }
+                    if (cfgsent) {
+                        logf("airplay: fallback VideoConfig frame sent "
+                             "(%zu bytes)", config.size());
+                    } else {
+                        logf("airplay: fallback VideoConfig send failed "
+                             "(errno=%d %s)", errno, strerror(errno));
+                    }
+                }
+                if (now - last_frame >= 33) {
+                    last_frame = now;
+                    auto idr = airplay_fallback_idr_annexb();
+                    if (!send_video_annexb(idr, now_mono_ns())) {
+                        logf("airplay: screen frame send failed");
+                        break;
+                    }
                 }
             }
             if (now - last_keepalive >= keep_ms) {
@@ -3148,6 +3556,20 @@ struct AirPlayCarPlaySession::Impl {
                 native.native_airplay_keep_alive(h, kev);
                 drain();
                 keepalives_sent.fetch_add(1);
+            }
+            // Screen data-stream keepalive: 128B header opcode=2, once per
+            // second while the data connection is open (independent of the
+            // control-channel keep-alive above; receivers reset a session
+            // that lacks it even when video/feedback flow).
+            if (dfd >= 0 && now - last_data_keepalive >= 1000) {
+                last_data_keepalive = now;
+                const bool kok = send_keepalive();
+                ++data_keepalive_logged;
+                if (data_keepalive_logged <= 3 ||
+                    data_keepalive_logged % 30 == 0) {
+                    logf("airplay: screen data keepalive #%d %s (128B opcode=2)",
+                         data_keepalive_logged, kok ? "sent" : "failed");
+                }
             }
             if (now - last_log_drain >= 250) {
                 last_log_drain = now;
@@ -3171,6 +3593,12 @@ struct AirPlayCarPlaySession::Impl {
             }
         }
 
+        event_stop.store(true);
+        if (event_thread.joinable()) event_thread.join();
+        if (event_fd >= 0) {
+            close(event_fd);
+            event_fd = -1;
+        }
         if (running.load()) {
             std::string tev;
             native.native_airplay_teardown(h, tev);
@@ -3194,19 +3622,22 @@ struct AirPlayCarPlaySession::Impl {
             avcc = airplay_builtin_avcc(annexb);
         }
         std::vector<uint8_t> hdr;
-        uint64_t ntp = ntp_now_u64();
-        int32_t epoch = epoch_ntp_secs_now();
+        // Native header: nowNanos must be CLOCK_MONOTONIC ns and epochNtpSecs
+        // the fixed session anchor (wall+NTP_OFFSET-mono).  The builtin
+        // fallback header uses absolute NTP now.
+        const int64_t mono_now_ns = now_mono_ns();
+        const int32_t anchor = ntp_epoch_anchor.load();
+        const uint64_t ntp_fallback = ntp_now_u64();
         bool native_hdr = false;
         const int64_t nh = native_handle.load();
         if (nh != 0 && native.loaded()) {
             native_hdr = native.native_screen_build_config_header(
                 nh, cfg.screen_width, cfg.screen_height,
-                static_cast<int>(avcc.size()), static_cast<int64_t>(ntp),
-                epoch, hdr);
+                static_cast<int>(avcc.size()), mono_now_ns, anchor, hdr);
         }
         if (!native_hdr || hdr.size() != 128) {
             hdr = airplay_build_screen_frame_header(
-                1, static_cast<uint32_t>(avcc.size()), ntp,
+                1, static_cast<uint32_t>(avcc.size()), ntp_fallback,
                 static_cast<float>(cfg.screen_width),
                 static_cast<float>(cfg.screen_height), 0);
         }
@@ -3214,6 +3645,8 @@ struct AirPlayCarPlaySession::Impl {
         return hdr;
     }
 
+    // pts_ns is CLOCK_MONOTONIC nanoseconds (encoder presentation timestamp);
+    // the Rust session adds the fixed NTP epoch anchor internally.
     bool send_video_annexb(const std::vector<uint8_t>& annexb, int64_t pts_ns) {
         auto& native = cardeck_airplay_native();
         std::vector<uint8_t> packed;
@@ -3227,7 +3660,7 @@ struct AirPlayCarPlaySession::Impl {
         const int64_t nh = native_handle.load();
         if (nh != 0 && native.loaded()) {
             native_ok = native.native_screen_seal_frame(
-                nh, packed, pts_ns, epoch_ntp_secs_now(), sealed);
+                nh, packed, pts_ns, ntp_epoch_anchor.load(), sealed);
         }
         if (!native_ok || sealed.size() < 128) {
             auto hdr = airplay_build_screen_frame_header(
@@ -3243,8 +3676,30 @@ struct AirPlayCarPlaySession::Impl {
             fd = data_fd;
         }
         if (fd < 0) return false;
-        bool sent = send_all_timeout(fd, sealed.data(), sealed.size(), 2000);
-        if (sent) frames_sent.fetch_add(1);
+        // Serialise whole-message writes on the screen data socket: video
+        // frames, VideoConfig and 128B keepalive frames must never interleave
+        // (a torn 28KB IDR frame desyncs the receiver's ChaCha nonce stream).
+        bool sent = false;
+        {
+            std::lock_guard<std::mutex> tx_lk(data_tx_mu);
+            sent = send_all_timeout(fd, sealed.data(), sealed.size(), 2000);
+        }
+        if (sent) {
+            const int n = frames_sent.fetch_add(1) + 1;
+            if (n <= 3 || n % 120 == 0) {
+                logf("airplay: video frame #%d sent (%zu bytes, opcode=%u, "
+                     "native=%d)", n, sealed.size(),
+                     sealed.size() > 4 ? sealed[4] : 0, native_ok ? 1 : 0);
+            }
+        } else {
+            const int e = errno;
+            static int fail_logged = 0;
+            if (fail_logged < 5) {
+                ++fail_logged;
+                logf("airplay: video frame send failed (errno=%d %s, size=%zu)",
+                     e, strerror(e), sealed.size());
+            }
+        }
         return sent;
     }
 
@@ -3261,7 +3716,11 @@ struct AirPlayCarPlaySession::Impl {
             fd = data_fd;
         }
         if (fd < 0) return false;
-        bool sent = send_all_timeout(fd, frame.data(), frame.size(), 1500);
+        bool sent = false;
+        {
+            std::lock_guard<std::mutex> tx_lk(data_tx_mu);
+            sent = send_all_timeout(fd, frame.data(), frame.size(), 1500);
+        }
         if (sent) keepalives_sent.fetch_add(1);
         return sent;
     }
@@ -3378,9 +3837,9 @@ struct AirPlayCarPlaySession::Impl {
             if (n <= 0) continue;
             std::vector<uint8_t> req(buf, buf + n);
             std::vector<uint8_t> resp;
-            int64_t arrival = now_realtime_ns();
-            int64_t transmit = now_realtime_ns();
-            int32_t epoch = epoch_ntp_secs_now();
+        int64_t arrival = now_mono_ns();
+        int64_t transmit = now_mono_ns();
+        int32_t epoch = static_cast<int32_t>(time(nullptr));
             auto& native = cardeck_airplay_native();
             bool ok = native.loaded() &&
                       native.native_timing_respond(req, arrival, transmit,
@@ -4027,7 +4486,7 @@ struct AirPlayCarPlaySession::Impl {
         }
         {
             auto idr = airplay_fallback_idr_annexb();
-            send_video_annexb(idr, now_realtime_ns());
+            send_video_annexb(idr, now_mono_ns());
         }
 
         {
@@ -4057,7 +4516,7 @@ struct AirPlayCarPlaySession::Impl {
                 if (!hardware_active.load() && now - last_frame >= 33) {
                     last_frame = now;
                     auto idr = airplay_fallback_idr_annexb();
-                    if (!send_video_annexb(idr, now_realtime_ns())) {
+                    if (!send_video_annexb(idr, now_mono_ns())) {
                         logf("screen frame send failed");
                         break;
                     }
@@ -4166,7 +4625,11 @@ struct AirPlayCarPlaySession::Impl {
             "screenrecord --output-format=h264 --time-limit 0 "
             "--size 1280x720 --bit-rate 6000000 - 2>/dev/null",
             "r");
-        if (p == nullptr) return;
+        if (p == nullptr) {
+            hw_failed.store(true);
+            logf("hardware screenrecord popen failed -> using fallback video");
+            return;
+        }
         int pfd = fileno(p);
         if (pfd >= 0) {
             int flags = fcntl(pfd, F_GETFL, 0);
@@ -4175,13 +4638,43 @@ struct AirPlayCarPlaySession::Impl {
         hardware_active.store(true);
         logf("hardware screenrecord pipe started");
         std::vector<uint8_t> accum;
+        std::vector<uint8_t> hw_sps;
+        std::vector<uint8_t> hw_pps;
+        std::vector<uint8_t> hw_idr;
+        int64_t hw_last_idr_ms = 0;
+        int hw_idr_repeats = 0;
+        bool hw_config_done = false;
+        bool hw_config_failed = false;
         uint8_t buf[4096];
-        while (running.load()) {
+        long long hw_bytes = 0;
+        int hw_nals = 0;
+        int64_t hw_last_status = now_mono_ms();
+        while (running.load() && !hw_config_failed) {
+            // If the screenrecord stream stays on P-frames (static screen),
+            // re-send the last IDR (with SPS/PPS) up to 3 times (at +2/+4/+6 s)
+            // so a decoder that missed the initial IDR can still recover.
+            if (hw_config_done && !hw_idr.empty() && hw_idr_repeats < 3 &&
+                now_mono_ms() - hw_last_idr_ms >= 2000) {
+                std::vector<uint8_t> au;
+                au.insert(au.end(), hw_sps.begin(), hw_sps.end());
+                au.insert(au.end(), hw_pps.begin(), hw_pps.end());
+                au.insert(au.end(), hw_idr.begin(), hw_idr.end());
+                const bool rok = send_video_annexb(au, now_mono_ns());
+                hw_last_idr_ms = now_mono_ms();
+                ++hw_idr_repeats;
+                logf("hardware video: repeated IDR frame #%d %s (%zu bytes)",
+                     hw_idr_repeats, rok ? "sent" : "send-failed", au.size());
+                if (!rok) hw_config_failed = true;
+            }
             ssize_t n = (pfd >= 0) ? read(pfd, buf, sizeof(buf)) : -1;
             if (n > 0) {
+                if (hw_bytes == 0) {
+                    logf("hardware screenrecord: first %zd bytes read", n);
+                }
+                hw_bytes += n;
                 accum.insert(accum.end(), buf, buf + n);
                 // Send complete NAL units delimited by the next start code.
-                size_t search = 4;
+                size_t search = 0;
                 size_t last_start = 0;
                 bool have_last = false;
                 for (size_t i = 0; i + 3 < accum.size(); ++i) {
@@ -4199,7 +4692,101 @@ struct AirPlayCarPlaySession::Impl {
                         std::vector<uint8_t> nal(
                             accum.begin() + static_cast<ptrdiff_t>(last_start),
                             accum.begin() + static_cast<ptrdiff_t>(i));
-                        send_video_annexb(nal, now_realtime_ns());
+                        // NAL header byte after the start code (3 or 4 bytes).
+                        size_t hp = 0;
+                        while (hp < nal.size() && nal[hp] == 0) ++hp;
+                        if (hp < nal.size() && nal[hp] == 1) ++hp;
+                        int nt = hp < nal.size() ? (nal[hp] & 0x1f) : 0;
+                        if (nt == 7) {
+                            hw_sps = nal;
+                        } else if (nt == 8) {
+                            hw_pps = nal;
+                        } else {
+                            // Build VideoConfig from the real screenrecord
+                            // SPS/PPS once, before the first VCL NAL.  The
+                            // fallback stream is Baseline 3.1 while the phone
+                            // encoder is High 4.0; using the fallback avcC
+                            // for real frames leaves the head unit decoder
+                            // unable to decode (black screen).
+                            if (!hw_config_done && !hw_config_failed) {
+                                if (hw_sps.empty() || hw_pps.empty()) {
+                                    hw_config_failed = true;
+                                    logf("hardware video: first VCL before "
+                                         "SPS/PPS (sps=%zu pps=%zu)",
+                                         hw_sps.size(), hw_pps.size());
+                                } else {
+                                    std::vector<uint8_t> cfg_annexb;
+                                    cfg_annexb.insert(cfg_annexb.end(),
+                                                      hw_sps.begin(),
+                                                      hw_sps.end());
+                                    cfg_annexb.insert(cfg_annexb.end(),
+                                                      hw_pps.begin(),
+                                                      hw_pps.end());
+                                    auto config =
+                                        build_config_packet(cfg_annexb);
+                                    int cfd = -1;
+                                    {
+                                        std::lock_guard<std::mutex> lk(data_mu);
+                                        cfd = data_fd;
+                                    }
+                                    bool cok = false;
+                                    if (cfd >= 0) {
+                                        std::lock_guard<std::mutex> tx_lk(
+                                            data_tx_mu);
+                                        cok = send_all_timeout(cfd,
+                                                               config.data(),
+                                                               config.size(),
+                                                               2000);
+                                    }
+                                    if (cok) {
+                                        hw_config_done = true;
+                                        logf("hardware video: VideoConfig sent "
+                                             "(%zu bytes, SPS %zu PPS %zu "
+                                             "profile=0x%02x level=0x%02x)",
+                                             config.size(), hw_sps.size(),
+                                             hw_pps.size(),
+                                             hw_sps.size() > 5 ? hw_sps[5] : 0,
+                                             hw_sps.size() > 7 ? hw_sps[7] : 0);
+                                    } else {
+                                        hw_config_failed = true;
+                                        logf("hardware video: VideoConfig send "
+                                             "failed (errno=%d %s)",
+                                             errno, strerror(errno));
+                                    }
+                                }
+                            }
+                            if (hw_config_done) {
+                                std::vector<uint8_t> send_nal = nal;
+                                if (nt == 5) {
+                                    // Keep the last IDR; also prepend SPS/PPS
+                                    // in-band for decoders that expect them.
+                                    hw_idr = nal;
+                                    hw_last_idr_ms = now_mono_ms();
+                                    hw_idr_repeats = 0;
+                                    send_nal.clear();
+                                    send_nal.insert(send_nal.end(),
+                                                    hw_sps.begin(),
+                                                    hw_sps.end());
+                                    send_nal.insert(send_nal.end(),
+                                                    hw_pps.begin(),
+                                                    hw_pps.end());
+                                    send_nal.insert(send_nal.end(), nal.begin(),
+                                                    nal.end());
+                                }
+                                const bool ok = send_video_annexb(
+                                    send_nal, now_mono_ns());
+                                ++hw_nals;
+                                if (hw_nals <= 3 || hw_nals % 120 == 0) {
+                                    logf("hardware screenrecord: nal #%d %s "
+                                         "(%zu bytes, type=%d, sent=%zu, "
+                                         "read total=%lld)",
+                                         hw_nals, ok ? "sent" : "send-failed",
+                                         nal.size(), nt, send_nal.size(),
+                                         hw_bytes);
+                                }
+                                if (!ok) hw_config_failed = true;
+                            }
+                        }
                     }
                     last_start = i;
                     have_last = true;
@@ -4211,6 +4798,15 @@ struct AirPlayCarPlaySession::Impl {
                                     static_cast<ptrdiff_t>(last_start));
                 }
                 if (accum.size() > 1024 * 1024) accum.clear();
+                const int64_t hw_now = now_mono_ms();
+                if (hw_now - hw_last_status >= 2000) {
+                    hw_last_status = hw_now;
+                    logf("hardware video: read=%lld accum=%zu nal=%d sps=%zu "
+                         "pps=%zu cfg=%d failed=%d",
+                         hw_bytes, accum.size(), hw_nals, hw_sps.size(),
+                         hw_pps.size(), hw_config_done ? 1 : 0,
+                         hw_config_failed ? 1 : 0);
+                }
             } else if (n == 0) {
                 break;
             } else {
@@ -4222,8 +4818,11 @@ struct AirPlayCarPlaySession::Impl {
             }
         }
         hardware_active.store(false);
+        if (hw_config_failed) hw_failed.store(true);
         pclose(p);
-        logf("hardware screenrecord pipe stopped");
+        logf("hardware screenrecord pipe stopped (read=%lld nal=%d cfg=%d "
+             "failed=%d)", hw_bytes, hw_nals, hw_config_done ? 1 : 0,
+             hw_failed.load() ? 1 : 0);
     }
 };
 
@@ -4888,13 +5487,13 @@ int run_airplay_m3_selftest() {
     bool timing_native = false;
     if (native.loaded()) {
         timing_native = native.native_timing_respond(
-            ntp_req, now_realtime_ns(), now_realtime_ns(),
-            epoch_ntp_secs_now(), ntp_resp);
+            ntp_req, now_mono_ns(), now_mono_ns(),
+            static_cast<int32_t>(time(nullptr)), ntp_resp);
         if (!timing_native || ntp_resp.size() < 32) {
             ntp_resp.clear();
             timing_native = native.native_timing_respond(
-                ntp_req48, now_realtime_ns(), now_realtime_ns(),
-                epoch_ntp_secs_now(), ntp_resp);
+                ntp_req48, now_mono_ns(), now_mono_ns(),
+                static_cast<int32_t>(time(nullptr)), ntp_resp);
         }
         if (!timing_native || ntp_resp.size() < 32) {
             fail("nativeAirplayTimingRespond");

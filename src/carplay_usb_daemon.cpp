@@ -223,6 +223,12 @@ static inline uint8_t carplay_53_reply_value() {
     int n = g_post_switch_53_count.fetch_add(1);
     return (uint8_t)(2 + (n % 63));
 }
+// iPhone profile watchdog: time of the last 0x53 reply. If the head unit
+// still has not sent 0x51 (Role Switch) 75 s later, bounce the UDC (max 2)
+// (simulated re-plug) so a late-booting head-unit CarPlay stack sees a
+// fresh attach event.
+static std::atomic<long long> g_iphone_last_53_ms{0};
+static std::atomic<int> g_iphone_bounces{0};
 // FunctionFS descriptor variant for the Carplay profile:
 //   0 = carkit (PTP + USBMUX + AppleUSBEthernet)
 //   1 = PTP only            (iPhone config 1)
@@ -1099,6 +1105,9 @@ static void handle_setup(const usb_ctrlrequest& setup) {
                     "truncated to %zu byte(s), write=%zd%s%s",
                     resp[0], resp[1], resp[2], resp[3], n, wr,
                     wr < 0 ? " errno=" : "", wr < 0 ? strerror(e) : "");
+            if (g_usb_profile == UsbProfile::Iphone) {
+                g_iphone_last_53_ms.store(mono_ms_now());
+            }
         } else {
             // Unexpected OUT direction: consume wLength (or ack with zero bytes).
             uint8_t dummy = 0;
@@ -1149,6 +1158,7 @@ static void handle_setup(const usb_ctrlrequest& setup) {
         log_msg("0x51 Role Switch request ACK (0-byte ep0 read=%zd%s%s)",
                 rd, rd < 0 ? " errno=" : "", rd < 0 ? strerror(e) : "");
         g_post_switch_53_ms.store(0);
+        g_iphone_last_53_ms.store(0);
         if (g_usb_profile == UsbProfile::Iphone ||
             g_usb_profile == UsbProfile::Iap2) {
             if (!g_role_requested.exchange(true)) {
@@ -1463,6 +1473,32 @@ static void activate_network_interface(const char* ifname) {
                        std::string("ip addr show ") + ifname + " 2>&1");
     log_command_output("ip -6 neigh show",
                        std::string("ip -6 neigh show dev ") + ifname + " 2>&1");
+
+    // Android policy routing (netd) has no "lookup main" fallback rule, so
+    // an unmanaged interface (usb0 created by the car's CDC-NCM gadget) has
+    // no reachable route for our sockets: connect() -> ENETUNREACH (101)
+    // without a single packet leaving.  Add an oif rule into table main
+    // (sockets are bound with SO_BINDTODEVICE, making the oif rule match)
+    // plus the fe80::/64 main-table route if the kernel did not add it.
+    {
+        std::string i6_route = std::string("ip -6 route replace fe80::/64 dev ") +
+                               ifname + " table main 2>&1";
+        log_command_output("ip -6 route replace", i6_route);
+        (void)system((std::string("ip -6 rule del pref 30000 oif ") + ifname +
+                      " lookup main 2>/dev/null").c_str());
+        std::string i6_rule = std::string("ip -6 rule add pref 30000 oif ") +
+                              ifname + " lookup main 2>&1";
+        log_command_output("ip -6 rule add", i6_rule);
+        (void)system((std::string("ip -4 rule del pref 30000 oif ") + ifname +
+                      " lookup main 2>/dev/null").c_str());
+        std::string i4_rule = std::string("ip -4 rule add pref 30000 oif ") +
+                              ifname + " lookup main 2>&1";
+        log_command_output("ip -4 rule add", i4_rule);
+        log_command_output("ip -6 rule show",
+                           std::string("ip -6 rule show 2>&1"));
+        log_command_output("ip -6 route show table main",
+                           std::string("ip -6 route show table main 2>&1"));
+    }
 }
 
 static void scan_net_interfaces_once(
@@ -3180,6 +3216,39 @@ int main(int argc, char** argv) {
                 log_msg("0x53 probe: no 0x51 within 6s -> auto re-enumerate "
                         "for next probe value");
                 g_carplay_reenum.store(true);
+            }
+        }
+        // iPhone profile watchdog: 0x53 was answered but the head unit has
+        // not sent 0x51 (Role Switch) 75 s later -> bounce the UDC once
+        // (simulated re-plug) so a late-booting head-unit CarPlay stack
+        // sees a fresh attach event and gets the chance to send 0x51.
+        // At most 2 bounces; after that keep waiting (a 60 s cadence was
+        // observed to cut off the head unit's own 60-75 s response window).
+        if (g_usb_profile == UsbProfile::Iphone && !g_role_requested.load()) {
+            long long t53 = g_iphone_last_53_ms.load();
+            if (t53 != 0 && mono_ms_now() - t53 > 75000) {
+                int nb_prev = g_iphone_bounces.load();
+                if (nb_prev >= 2) {
+                    g_iphone_last_53_ms.store(0);
+                    log_msg("iPhone profile: no 0x51 after %d bounce(s) -> "
+                            "stop bouncing, keep waiting", nb_prev);
+                } else {
+                    g_iphone_last_53_ms.store(mono_ms_now());
+                    int nb = g_iphone_bounces.fetch_add(1) + 1;
+                    log_msg("iPhone profile: no 0x51 within 75s after 0x53 -> "
+                            "bounce UDC (simulated re-plug #%d)", nb);
+                    if (write_sysfs_value(UDC_PATH, "none", true) == 0) {
+                        usleep(300000);
+                        if (write_sysfs_value(UDC_PATH, "a600000.dwc3", true) ==
+                            0) {
+                            log_msg("iPhone profile: UDC re-bound after bounce");
+                        } else {
+                            log_msg("iPhone profile: UDC re-bind failed");
+                        }
+                    } else {
+                        log_msg("iPhone profile: UDC unbind failed for bounce");
+                    }
+                }
             }
         }
         usb_functionfs_event events[8];
