@@ -2,6 +2,12 @@
 
 一个 APK 集成：控制界面、Root 会话服务、USB gadget 启动/恢复、AirPlay daemon、OCar 虚拟车机屏 helper、悬浮返回按钮、音频采集、分辨率保护和日志。
 
+<p align="center">
+  <img src="../docs/showcase.jpg" width="300" alt="CarPlay 直连展示 1">
+  &nbsp;&nbsp;
+  <img src="../docs/showcase2.jpg" width="300" alt="CarPlay 直连展示 2">
+</p>
+
 ## 使用
 
 1. 安装 `CarPlay-APP.apk`。

@@ -10,7 +10,9 @@
 > plus an OCar Car+ virtual car display and an all-in-one control APK.
 
 <p align="center">
-  <img src="docs/showcase.jpg" width="360" alt="CarPlay 直连展示">
+  <img src="docs/showcase.jpg" width="300" alt="CarPlay 直连展示 1">
+  &nbsp;&nbsp;
+  <img src="docs/showcase2.jpg" width="300" alt="CarPlay 直连展示 2">
 </p>
 
 ---
