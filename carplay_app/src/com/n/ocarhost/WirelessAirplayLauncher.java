@@ -35,6 +35,13 @@ public final class WirelessAirplayLauncher {
         new Thread(new Runnable() {
             @Override
             public void run() {
+                // The old daemon must be stopped before replacing the binary:
+                // Linux refuses to overwrite a running executable (ETXTBSY),
+                // and a stale daemon would keep retrying the old endpoint.
+                Shell.root("P=/data/local/tmp/carplay; "
+                        + "if [ -f $P/wireless_daemon.pid ]; then "
+                        + "kill $(cat $P/wireless_daemon.pid) 2>/dev/null; fi; "
+                        + "sleep 0.3", 5000);
                 try {
                     AssetInstaller.install(app);
                 } catch (Throwable t) {

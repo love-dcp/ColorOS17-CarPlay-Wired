@@ -990,11 +990,13 @@ bool read_small_file(const std::string& path, std::string& out) {
 // FakeJniObject + FakeJniEnv
 // ---------------------------------------------------------------------------
 struct FakeJniObject {
-    int kind = 0;  // 0 class, 1 string, 2 byte array, 3 object array
+    int kind = 0;  // 0 class, 1 string, 2 byte array, 3 object array, 10 sender, 11 sink
     std::string name;
     std::string text;
     std::vector<uint8_t> bytes;
     std::vector<FakeJniObject*> elements;
+    std::function<void(const std::vector<uint8_t>&)> send_cb;
+    std::function<void(int, const std::vector<uint8_t>&)> event_cb;
 };
 
 namespace {
@@ -1039,6 +1041,12 @@ FakeJniEnv::FakeJniEnv() {
     table_.IsSameObject = fn_IsSameObject;
     table_.Throw = fn_Throw;
     table_.GetObjectClass = fn_GetObjectClass;
+    table_.GetJavaVM = fn_GetJavaVM;
+    table_.NewGlobalRef = fn_NewGlobalRef;
+    table_.DeleteGlobalRef = fn_DeleteGlobalRef;
+    table_.GetMethodID = fn_GetMethodID;
+    table_.CallVoidMethod = fn_CallVoidMethod;
+    table_.CallVoidMethodV = fn_CallVoidMethodV;
 }
 
 FakeJniEnv::~FakeJniEnv() {
@@ -1107,6 +1115,59 @@ jobjectArray FakeJniEnv::new_object_array(jsize len, jclass element_class,
     if (initial != nullptr) init = lookup_fake_object(this, initial);
     o->elements.assign(static_cast<size_t>(len), init);
     return reinterpret_cast<jobjectArray>(o);
+}
+
+jobject FakeJniEnv::new_transport_sender(
+    std::function<void(const std::vector<uint8_t>&)> cb) {
+    FakeJniObject* o = alloc(10);
+    o->send_cb = std::move(cb);
+    return reinterpret_cast<jobject>(o);
+}
+
+jobject FakeJniEnv::new_event_sink(
+    std::function<void(int, const std::vector<uint8_t>&)> cb) {
+    FakeJniObject* o = alloc(11);
+    o->event_cb = std::move(cb);
+    return reinterpret_cast<jobject>(o);
+}
+
+jmethodID JNICALL FakeJniEnv::fn_GetMethodID(JNIEnv* env, jclass clazz,
+                                             const char* name,
+                                             const char* sig) {
+    (void)env;
+    (void)clazz;
+    (void)sig;
+    if (name == nullptr) return nullptr;
+    return reinterpret_cast<jmethodID>(new std::string(name));
+}
+
+void JNICALL FakeJniEnv::fn_CallVoidMethod(JNIEnv* env, jobject obj,
+                                           jmethodID mid, ...) {
+    va_list ap;
+    va_start(ap, mid);
+    fn_CallVoidMethodV(env, obj, mid, ap);
+    va_end(ap);
+}
+
+void JNICALL FakeJniEnv::fn_CallVoidMethodV(JNIEnv* env, jobject obj,
+                                            jmethodID mid, va_list args) {
+    FakeJniEnv* self = from_env(env);
+    if (self == nullptr || mid == nullptr) return;
+    FakeJniObject* target = lookup_fake_object(self, obj);
+    if (target == nullptr) return;
+    const std::string* name = reinterpret_cast<const std::string*>(mid);
+    if (name == nullptr) return;
+    if (*name == "send") {
+        jbyteArray arr = va_arg(args, jbyteArray);
+        if (target->send_cb) target->send_cb(self->byte_array_data(arr));
+    } else if (*name == "onEvent") {
+        jint msg_id = va_arg(args, jint);
+        jbyteArray arr = va_arg(args, jbyteArray);
+        if (target->event_cb) {
+            target->event_cb(static_cast<int>(msg_id),
+                             self->byte_array_data(arr));
+        }
+    }
 }
 
 std::vector<uint8_t> FakeJniEnv::byte_array_data(jbyteArray array) const {
@@ -1397,6 +1458,47 @@ jint JNICALL FakeJniEnv::fn_Throw(JNIEnv* env, jthrowable obj) {
     return 0;
 }
 
+static JNIInvokeInterface g_fake_invoke;
+static _JavaVM g_fake_java_vm;
+static FakeJniEnv* g_fake_vm_env = nullptr;
+
+static jint JNICALL fake_vm_destroy(JavaVM*) { return 0; }
+static jint JNICALL fake_vm_attach(JavaVM*, JNIEnv** penv, void*) {
+    if (penv) *penv = g_fake_vm_env ? g_fake_vm_env->jni_env() : nullptr;
+    return 0;
+}
+static jint JNICALL fake_vm_detach(JavaVM*) { return 0; }
+static jint JNICALL fake_vm_getenv(JavaVM*, void** penv, jint) {
+    if (penv) *penv = g_fake_vm_env ? g_fake_vm_env->jni_env() : nullptr;
+    return 0;
+}
+
+jint JNICALL FakeJniEnv::fn_GetJavaVM(JNIEnv* env, JavaVM** vm) {
+    FakeJniEnv* self = from_env(env);
+    g_fake_vm_env = self;
+    g_fake_invoke.reserved0 = nullptr;
+    g_fake_invoke.reserved1 = nullptr;
+    g_fake_invoke.reserved2 = nullptr;
+    g_fake_invoke.DestroyJavaVM = fake_vm_destroy;
+    g_fake_invoke.AttachCurrentThread = fake_vm_attach;
+    g_fake_invoke.DetachCurrentThread = fake_vm_detach;
+    g_fake_invoke.GetEnv = fake_vm_getenv;
+    g_fake_invoke.AttachCurrentThreadAsDaemon = fake_vm_attach;
+    g_fake_java_vm.functions = &g_fake_invoke;
+    if (vm) *vm = &g_fake_java_vm;
+    return 0;
+}
+
+jobject JNICALL FakeJniEnv::fn_NewGlobalRef(JNIEnv* env, jobject obj) {
+    (void)env;
+    return obj;
+}
+
+void JNICALL FakeJniEnv::fn_DeleteGlobalRef(JNIEnv* env, jobject obj) {
+    (void)env;
+    (void)obj;
+}
+
 jclass JNICALL FakeJniEnv::fn_GetObjectClass(JNIEnv* env, jobject obj) {
     (void)obj;
     FakeJniEnv* self = from_env(env);
@@ -1466,6 +1568,17 @@ struct CardeckAirplayNative::Impl {
     jstring (*fn_airplay_event_on_bytes)(JNIEnv*, jobject, jlong,
                                          jbyteArray) = nullptr;
     jbyteArray (*fn_airplay_event_take_outbound)(JNIEnv*, jobject, jlong) =
+        nullptr;
+    jlong (*fn_session_create)(JNIEnv*, jobject, jlong) = nullptr;
+    jint (*fn_session_tick)(JNIEnv*, jobject, jlong) = nullptr;
+    void (*fn_session_flow_start)(JNIEnv*, jobject, jlong, jbyteArray,
+                                  jbyteArray, jbyteArray, jint, jint, jint,
+                                  jint) = nullptr;
+    void (*fn_set_transport)(JNIEnv*, jobject, jlong, jobject) = nullptr;
+    void (*fn_session_set_event_sink)(JNIEnv*, jobject, jlong, jobject) =
+        nullptr;
+    void (*fn_airplay_event_iap_bind)(JNIEnv*, jobject, jlong, jlong) = nullptr;
+    void (*fn_airplay_send_iap_control)(JNIEnv*, jobject, jlong, jbyteArray) =
         nullptr;
     void (*fn_airplay_assert_modes_control)(JNIEnv*, jobject, jlong) = nullptr;
     jstring (*fn_airplay_audio_candidates)(JNIEnv*, jobject, jlong, jint) =
@@ -1620,6 +1733,20 @@ bool CardeckAirplayNative::load(const std::string& path) {
                      CARPLAY_JNI_PREFIX "nativeAirplayEventOnBytes");
     CARPLAY_LOAD_OPT(impl_->fn_airplay_event_take_outbound,
                      CARPLAY_JNI_PREFIX "nativeAirplayEventTakeOutbound");
+    CARPLAY_LOAD_OPT(impl_->fn_session_create,
+                     CARPLAY_JNI_PREFIX "nativeSessionCreate");
+    CARPLAY_LOAD_OPT(impl_->fn_session_tick,
+                     CARPLAY_JNI_PREFIX "nativeSessionTick");
+    CARPLAY_LOAD_OPT(impl_->fn_session_flow_start,
+                     CARPLAY_JNI_PREFIX "nativeSessionFlowStart");
+    CARPLAY_LOAD_OPT(impl_->fn_set_transport,
+                     CARPLAY_JNI_PREFIX "nativeSetTransport");
+    CARPLAY_LOAD_OPT(impl_->fn_session_set_event_sink,
+                     CARPLAY_JNI_PREFIX "nativeSessionSetEventSink");
+    CARPLAY_LOAD_OPT(impl_->fn_airplay_event_iap_bind,
+                     CARPLAY_JNI_PREFIX "nativeAirplayEventIapBind");
+    CARPLAY_LOAD_OPT(impl_->fn_airplay_send_iap_control,
+                     CARPLAY_JNI_PREFIX "nativeAirplaySendIapControl");
     CARPLAY_LOAD_OPT(impl_->fn_airplay_assert_modes_control,
                      CARPLAY_JNI_PREFIX "nativeAirplayAssertModesControl");
     CARPLAY_LOAD_OPT(impl_->fn_airplay_audio_candidates,
@@ -2145,6 +2272,108 @@ bool CardeckAirplayNative::native_airplay_event_create(
     jni_delete_local(impl_->env, wk);
     jni_delete_local(impl_->env, rk);
     return ok;
+}
+
+int64_t CardeckAirplayNative::native_session_create(int64_t endpoint) {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    if (impl_->lib == nullptr || impl_->fn_session_create == nullptr)
+        return 0;
+    impl_->env.clear_exception();
+    jlong r = impl_->fn_session_create(impl_->env.jni_env(), nullptr,
+                                       static_cast<jlong>(endpoint));
+    if (impl_->env.has_exception()) {
+        impl_->last_error = impl_->env.exception_message();
+        impl_->env.clear_exception();
+        return 0;
+    }
+    return static_cast<int64_t>(r);
+}
+
+void CardeckAirplayNative::native_session_tick(int64_t handle) {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    if (impl_->lib == nullptr || impl_->fn_session_tick == nullptr) return;
+    impl_->env.clear_exception();
+    impl_->fn_session_tick(impl_->env.jni_env(), nullptr,
+                           static_cast<jlong>(handle));
+    if (impl_->env.has_exception()) impl_->env.clear_exception();
+}
+
+void CardeckAirplayNative::native_session_flow_start(
+    int64_t handle, const std::string& name, const std::string& mac,
+    const std::string& lang, int tz, int dst, int wireless, int paired) {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    if (impl_->lib == nullptr || impl_->fn_session_flow_start == nullptr)
+        return;
+    impl_->env.clear_exception();
+    jbyteArray n = impl_->env.new_byte_array(
+        std::vector<uint8_t>(name.begin(), name.end()));
+    jbyteArray m = impl_->env.new_byte_array(
+        std::vector<uint8_t>(mac.begin(), mac.end()));
+    jbyteArray l = impl_->env.new_byte_array(
+        std::vector<uint8_t>(lang.begin(), lang.end()));
+    impl_->fn_session_flow_start(impl_->env.jni_env(), nullptr,
+                                 static_cast<jlong>(handle), n, m, l,
+                                 static_cast<jint>(tz), static_cast<jint>(dst),
+                                 static_cast<jint>(wireless),
+                                 static_cast<jint>(paired));
+    if (impl_->env.has_exception()) impl_->env.clear_exception();
+    jni_delete_local(impl_->env, n);
+    jni_delete_local(impl_->env, m);
+    jni_delete_local(impl_->env, l);
+}
+
+bool CardeckAirplayNative::native_session_set_transport(
+    int64_t handle,
+    std::function<void(const std::vector<uint8_t>&)> cb) {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    if (impl_->lib == nullptr || impl_->fn_set_transport == nullptr)
+        return false;
+    impl_->env.clear_exception();
+    jobject sender = impl_->env.new_transport_sender(std::move(cb));
+    impl_->fn_set_transport(impl_->env.jni_env(), nullptr,
+                            static_cast<jlong>(handle), sender);
+    if (impl_->env.has_exception()) impl_->env.clear_exception();
+    return true;
+}
+
+bool CardeckAirplayNative::native_session_set_event_sink(
+    int64_t handle,
+    std::function<void(int, const std::vector<uint8_t>&)> cb) {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    if (impl_->lib == nullptr || impl_->fn_session_set_event_sink == nullptr)
+        return false;
+    impl_->env.clear_exception();
+    jobject sink = impl_->env.new_event_sink(std::move(cb));
+    impl_->fn_session_set_event_sink(impl_->env.jni_env(), nullptr,
+                                     static_cast<jlong>(handle), sink);
+    if (impl_->env.has_exception()) impl_->env.clear_exception();
+    return true;
+}
+
+void CardeckAirplayNative::native_airplay_event_iap_bind(int64_t air_handle,
+                                                         int64_t iap2_handle) {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    if (impl_->lib == nullptr || impl_->fn_airplay_event_iap_bind == nullptr)
+        return;
+    impl_->env.clear_exception();
+    impl_->fn_airplay_event_iap_bind(impl_->env.jni_env(), nullptr,
+                                     static_cast<jlong>(air_handle),
+                                     static_cast<jlong>(iap2_handle));
+    if (impl_->env.has_exception()) impl_->env.clear_exception();
+}
+
+void CardeckAirplayNative::native_airplay_send_iap_control(
+    int64_t air_handle, const std::vector<uint8_t>& data) {
+    // May be called from native_session_tick/event callback while the wrapper
+    // mutex is held; use the shared fake env without taking the mutex.
+    if (impl_->lib == nullptr || impl_->fn_airplay_send_iap_control == nullptr)
+        return;
+    impl_->env.clear_exception();
+    jbyteArray d = impl_->env.new_byte_array(data);
+    impl_->fn_airplay_send_iap_control(impl_->env.jni_env(), nullptr,
+                                       static_cast<jlong>(air_handle), d);
+    if (impl_->env.has_exception()) impl_->env.clear_exception();
+    jni_delete_local(impl_->env, d);
 }
 
 bool CardeckAirplayNative::native_airplay_event_on_bytes(
@@ -3027,6 +3256,8 @@ struct AirPlayCarPlaySession::Impl {
     std::mutex state_mu;
     std::string last_ctrl_kind;
     std::string last_hid_json;
+    std::mutex hid_desc_mu;
+    std::map<std::string, std::vector<uint8_t>> hid_descriptors;
 
     int ctrl_listen_fd = -1;
     int timing_fd = -1;
@@ -3596,6 +3827,84 @@ struct AirPlayCarPlaySession::Impl {
         uint16_t data_port = 0;
         int dfd = -1;
 
+        // Second iAP2 endpoint for the AirPlay event channel.  The BT link
+        // remains owned by the APK process; this endpoint only consumes the
+        // iAPSendMessage frames the receiver sends on the event channel
+        // (HID descriptor 0x6800 + HID reports 0x6802) and answers them.
+        int64_t iap2_event_link = 0;
+        std::mutex iap2_hid_mu;
+        std::vector<uint8_t> iap2_hid_descriptor;
+        std::atomic<bool> iap2_pacer_stop{false};
+        std::thread iap2_pacer_thread;
+        auto parse_iap2_params = [](const std::vector<uint8_t>& frame) {
+            std::vector<std::vector<uint8_t>> out;
+            size_t off = 6;  // 40 40 + total + msg id
+            while (off + 4 <= frame.size()) {
+                uint16_t len = static_cast<uint16_t>(
+                    (static_cast<uint16_t>(frame[off]) << 8) | frame[off + 1]);
+                if (len < 4 || off + len > frame.size()) break;
+                out.emplace_back(frame.begin() + off + 4,
+                                 frame.begin() + off + len);
+                off += len;
+            }
+            return out;
+        };
+        auto start_iap2_event_link = [&]() -> bool {
+            if (iap2_event_link != 0) return true;
+            iap2_event_link = native.native_session_create(0x2000L);
+            if (iap2_event_link == 0) {
+                logf("iap2-event: nativeSessionCreate failed");
+                return false;
+            }
+            native.native_session_set_transport(
+                iap2_event_link,
+                [&native, h](const std::vector<uint8_t>& b) {
+                    native.native_airplay_send_iap_control(h, b);
+                });
+            native.native_session_set_event_sink(
+                iap2_event_link,
+                [&, this](int msg_id, const std::vector<uint8_t>& frame) {
+                    auto params = parse_iap2_params(frame);
+                    if (msg_id == 0x6800) {
+                        for (const auto& p : params) {
+                            if (p.size() > 8) {
+                                std::lock_guard<std::mutex> lk(iap2_hid_mu);
+                                iap2_hid_descriptor = p;
+                                logf("iap2-event: HID descriptor %zuB",
+                                     p.size());
+                                break;
+                            }
+                        }
+                    } else if (msg_id == 0x6802) {
+                        if (params.size() < 2 || params[1].empty()) return;
+                        std::vector<uint8_t> desc;
+                        {
+                            std::lock_guard<std::mutex> lk(iap2_hid_mu);
+                            desc = iap2_hid_descriptor;
+                        }
+                        if (desc.empty()) return;
+                        handle_hid(desc, params[1], nullptr);
+                        logf("iap2-event: HID report %zuB dispatched",
+                             params[1].size());
+                    }
+                });
+            native.native_airplay_event_iap_bind(h, iap2_event_link);
+            native.native_session_flow_start(
+                iap2_event_link, "iPhone",
+                cfg.bluetooth_mac.empty() ? "02:00:00:00:00:01"
+                                          : cfg.bluetooth_mac,
+                "zh-CN", 480, 0, 1, 1);
+            iap2_pacer_thread = std::thread([&, this]() {
+                while (!iap2_pacer_stop.load() && running.load()) {
+                    native.native_session_tick(iap2_event_link);
+                    usleep(200000);
+                }
+            });
+            logf("iap2-event: second endpoint %lld bound to event channel",
+                 static_cast<long long>(iap2_event_link));
+            return true;
+        };
+
         // Event channel (SETUP controlSetup eventPort) + modesChanged state.
         uint16_t event_port = 0;
         int event_fd = -1;
@@ -3726,6 +4035,7 @@ struct AirPlayCarPlaySession::Impl {
                 close(efd);
                 return false;
             }
+            start_iap2_event_link();
             event_fd = efd;
             event_channel_connected = true;
             event_thread = std::thread([&, efd]() {
@@ -3809,6 +4119,43 @@ struct AirPlayCarPlaySession::Impl {
                 logf("airplay: event json: %s", short_ev.c_str());
             }
             if (type == "info") {
+                // Store every hidDevices[].{uuid,descriptorHex} from /info so
+                // event-channel hidSendReport frames (WinPlay/CarPlay receivers
+                // that use a 12-byte multi-touch report) can be dispatched by
+                // nativeAirplayHidDispatch instead of the old Toyota-only 5B
+                // hardcoded parser.
+                size_t hd = ev.find("\"hidDevices\"");
+                if (hd != std::string::npos) {
+                    size_t end = ev.find(']', hd);
+                    if (end == std::string::npos) end = ev.size();
+                    size_t p = hd;
+                    while (p < end) {
+                        size_t up = ev.find("\"uuid\"", p);
+                        if (up == std::string::npos || up >= end) break;
+                        size_t uq1 = ev.find('"', ev.find(':', up) + 1);
+                        size_t uq2 = uq1 == std::string::npos
+                                         ? std::string::npos
+                                         : ev.find('"', uq1 + 1);
+                        if (uq1 == std::string::npos || uq2 == std::string::npos) break;
+                        std::string uuid = ev.substr(uq1 + 1, uq2 - uq1 - 1);
+                        size_t dp = ev.find("\"descriptorHex\"", uq2);
+                        if (dp == std::string::npos || dp >= end) break;
+                        size_t dq1 = ev.find('"', ev.find(':', dp) + 1);
+                        size_t dq2 = dq1 == std::string::npos
+                                         ? std::string::npos
+                                         : ev.find('"', dq1 + 1);
+                        if (dq1 == std::string::npos || dq2 == std::string::npos) break;
+                        std::string hex = ev.substr(dq1 + 1, dq2 - dq1 - 1);
+                        std::vector<uint8_t> desc;
+                        if (hex_str_to_bytes(hex, desc) && !desc.empty()) {
+                            std::lock_guard<std::mutex> lk(hid_desc_mu);
+                            hid_descriptors[uuid] = desc;
+                            logf("airplay: stored HID descriptor uuid=%s %zuB",
+                                 uuid.c_str(), desc.size());
+                        }
+                        p = dq2 + 1;
+                    }
+                }
                 int dw = 0;
                 int dh = 0;
                 if (parse_info_display_size(ev, dw, dh)) {
@@ -4165,6 +4512,11 @@ struct AirPlayCarPlaySession::Impl {
         }
 
         event_stop.store(true);
+        iap2_pacer_stop.store(true);
+        if (iap2_pacer_thread.joinable()) iap2_pacer_thread.join();
+        if (iap2_event_link != 0) {
+            native.native_airplay_event_iap_bind(h, 0);
+        }
         if (event_thread.joinable()) event_thread.join();
         if (event_fd >= 0) {
             close(event_fd);
@@ -4481,32 +4833,51 @@ struct AirPlayCarPlaySession::Impl {
     // u16le X + u16le Y, same layout as the HID self-test descriptor).
     void handle_hid_send_report(const std::vector<uint8_t>& report,
                                 const std::string& uuid) {
-        if (report.size() != 5) return;  // 1-byte media keys etc.
-        const bool down = (report[0] & 0x01) != 0;
-        const int x = static_cast<int>(report[1]) |
-                      (static_cast<int>(report[2]) << 8);
-        const int y = static_cast<int>(report[3]) |
-                      (static_cast<int>(report[4]) << 8);
+        if (report.size() == 5) {
+            const bool down = (report[0] & 0x01) != 0;
+            const int x = static_cast<int>(report[1]) |
+                          (static_cast<int>(report[2]) << 8);
+            const int y = static_cast<int>(report[3]) |
+                          (static_cast<int>(report[4]) << 8);
+            if (inject_display_id <= 0) {
+                inject_display_id = read_int_file(kCastDisplayFile);
+                if (inject_display_id > 0) {
+                    logf("airplay: touch target virtual cast display %d",
+                         inject_display_id);
+                }
+            }
+            if (inject_display_id <= 0) return;
+            if (down != last_hid_touch_down) {
+                last_hid_touch_down = down;
+                logf("airplay: HID touch %s uuid=%s x=%d y=%d display=%dx%d",
+                     down ? "DOWN" : "UP", uuid.c_str(), x, y,
+                     cfg.phone_width, cfg.phone_height);
+            }
+            TouchContact c;
+            c.slot = 0;
+            c.x = static_cast<float>(x);
+            c.y = static_cast<float>(y);
+            c.down = down;
+            maybe_inject_touch(c);
+            return;
+        }
+        // Non-Toyota receivers send reports described by /info
+        // hidDevices[].descriptorHex (WinPlay: 12-byte multitouch report).
+        std::vector<uint8_t> desc;
+        {
+            std::lock_guard<std::mutex> lk(hid_desc_mu);
+            auto it = hid_descriptors.find(uuid);
+            if (it != hid_descriptors.end()) desc = it->second;
+        }
+        if (desc.empty()) return;
         if (inject_display_id <= 0) {
             inject_display_id = read_int_file(kCastDisplayFile);
-            if (inject_display_id > 0) {
-                logf("airplay: touch target virtual cast display %d",
-                     inject_display_id);
-            }
         }
         if (inject_display_id <= 0) return;
-        if (down != last_hid_touch_down) {
-            last_hid_touch_down = down;
-            logf("airplay: HID touch %s uuid=%s x=%d y=%d display=%dx%d",
-                 down ? "DOWN" : "UP", uuid.c_str(), x, y,
-                 cfg.phone_width, cfg.phone_height);
+        if (handle_hid(desc, report, nullptr)) {
+            logf("airplay: HID report uuid=%s %zuB dispatched",
+                 uuid.c_str(), report.size());
         }
-        TouchContact c;
-        c.slot = 0;
-        c.x = static_cast<float>(x);
-        c.y = static_cast<float>(y);
-        c.down = down;
-        maybe_inject_touch(c);
     }
 
     void process_event_channel_json(const std::string& ej) {

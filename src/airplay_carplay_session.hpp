@@ -44,6 +44,10 @@ public:
     jbyteArray new_byte_array(const std::vector<uint8_t>& data);
     jobjectArray new_object_array(jsize len, jclass element_class,
                                   jobject initial);
+    jobject new_transport_sender(
+        std::function<void(const std::vector<uint8_t>&)> cb);
+    jobject new_event_sink(
+        std::function<void(int, const std::vector<uint8_t>&)> cb);
 
     std::vector<uint8_t> byte_array_data(jbyteArray array) const;
     std::string string_data(jstring str) const;
@@ -124,6 +128,16 @@ private:
                                             jobject ref2);
     static jint JNICALL fn_Throw(JNIEnv* env, jthrowable obj);
     static jclass JNICALL fn_GetObjectClass(JNIEnv* env, jobject obj);
+    static jint JNICALL fn_GetJavaVM(JNIEnv* env, JavaVM** vm);
+    static jobject JNICALL fn_NewGlobalRef(JNIEnv* env, jobject obj);
+    static void JNICALL fn_DeleteGlobalRef(JNIEnv* env, jobject obj);
+    static jmethodID JNICALL fn_GetMethodID(JNIEnv* env, jclass clazz,
+                                             const char* name,
+                                             const char* sig);
+    static void JNICALL fn_CallVoidMethod(JNIEnv* env, jobject obj,
+                                          jmethodID mid, ...);
+    static void JNICALL fn_CallVoidMethodV(JNIEnv* env, jobject obj,
+                                           jmethodID mid, va_list args);
 };
 
 #if defined(__clang__)
@@ -222,11 +236,40 @@ public:
     bool native_airplay_event_create(int64_t handle,
                                      const std::vector<uint8_t>& write_key,
                                      const std::vector<uint8_t>& read_key);
+    int64_t native_session_create(int64_t endpoint);
+    void native_session_tick(int64_t handle);
+    void native_session_flow_start(int64_t handle, const std::string& name,
+                                   const std::string& mac,
+                                   const std::string& lang, int tz, int dst,
+                                   int wireless, int paired);
+    bool native_session_set_transport(
+        int64_t handle,
+        std::function<void(const std::vector<uint8_t>&)> cb);
+    bool native_session_set_event_sink(
+        int64_t handle,
+        std::function<void(int, const std::vector<uint8_t>&)> cb);
+    void native_airplay_event_iap_bind(int64_t air_handle, int64_t iap2_handle);
+    void native_airplay_send_iap_control(int64_t air_handle,
+                                         const std::vector<uint8_t>& data);
     bool native_airplay_event_on_bytes(int64_t handle, const uint8_t* data,
                                        size_t len, std::string& events_json);
     bool native_airplay_event_take_outbound(int64_t handle,
                                             std::vector<uint8_t>& out);
     void native_airplay_assert_modes_control(int64_t handle);
+    std::string native_airplay_audio_candidates(int64_t handle,
+                                                int prefer_compat);
+    std::string native_airplay_audio_plan_from_info(int64_t handle,
+                                                    int prefer_compat,
+                                                    int control_port);
+    bool native_airplay_audio_seal_packet(
+        const std::vector<uint8_t>& key, int seq, int timestamp,
+        int payload_type, int marker, int64_t nonce_counter,
+        const std::vector<uint8_t>& payload, int pcm_swap_be,
+        std::vector<uint8_t>& out);
+    bool native_airplay_audio_sync_packet(int seq, int current_ts, int next_ts,
+                                          int64_t uptime_nanos, int first,
+                                          int epoch_ntp_secs,
+                                          std::vector<uint8_t>& out);
     bool native_set_log_file(const std::string& path);
     bool native_take_logs(std::vector<uint8_t>& out);
 

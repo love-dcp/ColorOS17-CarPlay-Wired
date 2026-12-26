@@ -39,6 +39,7 @@ public class WirelessActivity extends Activity implements WirelessController.Lis
     private LinearLayout deviceList;
     private LiquidButton startButton;
     private volatile String lastError = null;
+    private volatile boolean airplayStarted = false;
 
     private int dp(float v) {
         return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
@@ -388,6 +389,7 @@ public class WirelessActivity extends Activity implements WirelessController.Lis
                 detailView.setText("iPhone 角色 iAP2 服务监听中 · 等待 WinPlay/车机连入");
                 startButton.setLabel("重新启动蓝牙等待");
             } else if ("connected".equals(state) || "iap2-flow-started".equals(state)) {
+                if ("connected".equals(state)) airplayStarted = false;
                 stateView.setText("无线 iAP2 已连接");
                 detailView.setText("已进入 iAP2 参数协商 · 等待 0x5703 / 0x4301");
                 startButton.setLabel("重新启动蓝牙等待");
@@ -416,6 +418,24 @@ public class WirelessActivity extends Activity implements WirelessController.Lis
 
     @Override
     public void onEndpoint(final WirelessIap2Session.EndpointInfo endpoint) {
+        if (airplayStarted) {
+            handler.post(() -> endpointView.setText("0x4301 端点已启动无线 AirPlay\n"
+                    + endpoint.summary()));
+            return;
+        }
+        boolean hasIpv4 = false;
+        for (String s : endpoint.ips) {
+            if (s != null && s.indexOf('.') > 0 && s.indexOf(':') < 0) {
+                hasIpv4 = true;
+                break;
+            }
+        }
+        if (!hasIpv4) {
+            handler.post(() -> endpointView.setText("0x4301 仅收到 IPv6 端点，等待 IPv4：\n"
+                    + endpoint.summary()));
+            return;
+        }
+        airplayStarted = true;
         handler.post(() -> endpointView.setText("0x4301 端点：" + endpoint.summary()
                 + "\nident=" + endpoint.ident
                 + "\npublicKey=" + (endpoint.publicKey.length() > 32
