@@ -60,6 +60,13 @@ public final class OcarCastHost {
     private static VirtualDisplay vdisplay;
     private static MediaCodec codec;
     private static volatile View overlayView;
+    private static volatile String savedAdjSecure = "2";
+    private static volatile String savedAdjSystem = "2";
+    private static volatile int castW = 1024;
+    private static volatile int castH = 600;
+    private static volatile int castDpi = 128;
+    private static final String AMAP_STOPPED_FLAG =
+            "/data/local/tmp/carplay/ocar_stopped_for_amap";
 
     private static void log(String s) {
         try {
@@ -193,6 +200,8 @@ public final class OcarCastHost {
                 .trim();
         if (!allDigits(adjSecure)) adjSecure = "2";
         if (!allDigits(adjSystem)) adjSystem = adjSecure;
+        savedAdjSecure = adjSecure;
+        savedAdjSystem = adjSystem;
         int density = parseDensityOutput(runShOutput("wm density"));
         if (density <= 0) density = 480;
         writeText(SAVED_ADJ_SECURE, adjSecure);
@@ -202,17 +211,53 @@ public final class OcarCastHost {
                 + " density=" + density);
     }
 
+    private static void startDetachedExitGuard(final int helperPid) {
+        String cmd = "nohup sh -c 'while kill -0 " + helperPid
+                + " 2>/dev/null; do sleep 2; done; "
+                + "am force-stop com.oplus.ocar; "
+                + "am force-stop com.oplus.linker; "
+                + "sleep 0.4; sh " + RESTORE_RESOLUTION_SH
+                + " >/dev/null 2>&1; "
+                + "am stopservice -n com.n.ocarhost/.OverlayService; "
+                + "echo \"$(date) helper " + helperPid
+                + " exited, restored\" >> "
+                + "/data/local/tmp/carplay/resolution_guard.log' "
+                + ">/dev/null 2>&1 &";
+        runSh(cmd);
+        log("detached exit guard started for pid=" + helperPid);
+    }
+
     private static void startResolutionGuard() {
         Thread th = new Thread(new Runnable() {
             @Override
             public void run() {
-                int[] waits = new int[]{2500, 2500, 4000, 6000};
+                int[] waits = new int[]{2500, 3000, 5000};
                 for (int wait : waits) {
                     try {
                         Thread.sleep(wait);
                         runSh("sh " + RESTORE_RESOLUTION_SH);
                     } catch (Throwable t) {
                         log("resolution guard: " + t);
+                    }
+                }
+                int n = 0;
+                while (true) {
+                    try {
+                        Thread.sleep(4000);
+                        n++;
+                        String a = runShOutput(
+                                "settings get secure oplus_customize_screen_resolution_adjust")
+                                .trim();
+                        String b = runShOutput(
+                                "settings get system oplus_customize_screen_resolution_adjust")
+                                .trim();
+                        if (!a.equals(savedAdjSecure)
+                                || !b.equals(savedAdjSystem)
+                                || n % 3 == 0) {
+                            runSh("sh " + RESTORE_RESOLUTION_SH);
+                        }
+                    } catch (Throwable t) {
+                        log("resolution guard loop: " + t);
                     }
                 }
             }
@@ -223,9 +268,16 @@ public final class OcarCastHost {
 
     private static void startOverlayService(final int displayId) {
         runSh("appops set com.n.ocarhost SYSTEM_ALERT_WINDOW allow");
-        runSh("am start --display " + displayId
+        runShOutput("am start --user 0 --display " + displayId
                 + " -n com.n.ocarhost/.OverlayActivity --ei displayId "
                 + displayId);
+        try {
+            Thread.sleep(700);
+        } catch (Throwable ignored) {
+        }
+        String out = runShOutput("am startservice --user 0 -n "
+                + "com.n.ocarhost/.OverlayService --ei displayId " + displayId);
+        log("overlay service start: " + out.trim());
         Thread watcher = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -308,6 +360,25 @@ public final class OcarCastHost {
         return line.substring(idx + 4, slash).trim();
     }
 
+    private static void restartOcarLauncher(int displayId, int w, int h, int dpi) {
+        String call = "content call --uri "
+                + "content://com.oplus.ocar.OCarEntryProvider "
+                + "--method startOCarLauncher "
+                + "--extra android.activity.launchDisplayId:i:" + displayId
+                + " --extra com.oplus.ocar.screenWidthPx:i:" + w
+                + " --extra com.oplus.ocar.screenHeightPx:i:" + h
+                + " --extra com.oplus.ocar.screenDpi:i:" + dpi
+                + " --extra com.oplus.ocar.screenZoomLevel:i:1";
+        log("restart OCar provider rc=" + runSh(call));
+        try {
+            Thread.sleep(1800);
+        } catch (Throwable ignored) {
+        }
+        log("restart OCar launcher rc=" + runSh("am start --display " + displayId
+                + " -n com.oplus.ocar/.launcher.OCarLauncherImprovedActivity"));
+        runSh("sh " + RESTORE_RESOLUTION_SH);
+    }
+
     private static void overlayBackAction(int displayId) {
         try {
             String line = topActivityLine(displayId);
@@ -315,6 +386,12 @@ public final class OcarCastHost {
             log("overlay back top=" + pkg);
             if (pkg.equals("com.autonavi.minimap")) {
                 runSh("am force-stop com.autonavi.minimap");
+                File flag = new File(AMAP_STOPPED_FLAG);
+                if (flag.exists()) {
+                    flag.delete();
+                    log("restart OCar after Amap");
+                    restartOcarLauncher(displayId, castW, castH, castDpi);
+                }
                 return;
             }
             if (pkg.isEmpty() || pkg.equals("com.android.systemui") ||
@@ -406,9 +483,28 @@ public final class OcarCastHost {
         int h = args.length > 1 ? Integer.parseInt(args[1]) : 600;
         int dpi = args.length > 2 ? Integer.parseInt(args[2]) : 128;
         int bitrate = args.length > 3 ? Integer.parseInt(args[3]) : 6000000;
+        castW = w;
+        castH = h;
+        castDpi = dpi;
+        try {
+            Runtime.getRuntime().addShutdownHook(new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        runSh("am force-stop com.oplus.ocar; am force-stop com.oplus.linker; "
+                                + "sleep 0.3; sh " + RESTORE_RESOLUTION_SH
+                                + " >/dev/null 2>&1; am stopservice -n com.n.ocarhost/.OverlayService");
+                        log("shutdown cleanup done");
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }));
+        } catch (Throwable ignored) {
+        }
         try {
             log("start " + w + "x" + h + "@" + dpi + " bitrate=" + bitrate);
             savePhoneDisplayState();
+            startDetachedExitGuard(android.os.Process.myPid());
             runSh("am force-stop com.oplus.ocar; am force-stop com.n.carplayui");
 
             MediaFormat fmt = MediaFormat.createVideoFormat("video/avc", w, h);

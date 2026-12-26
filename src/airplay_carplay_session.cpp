@@ -4430,20 +4430,45 @@ struct AirPlayCarPlaySession::Impl {
                     tap_y <= 446 && inject_display_id > 0) {
                     const int did = inject_display_id;
                     std::thread([did]() {
-                        char mcmd[640];
+                        char mcmd[1024];
                         std::snprintf(
                             mcmd, sizeof(mcmd),
                             "sleep 0.65; dumpsys activity activities | "
                             "grep -A10 'Display #%d ' | grep -m1 "
                             "topResumedActivity | grep -q "
                             "'com.oplus.ocar/.launcher."
-                            "OCarLauncherImprovedActivity' && am start "
-                            "--display %d -n com.autonavi.minimap/"
-                            "com.autonavi.map.activity.UcarMapActivity "
-                            ">/dev/null 2>&1",
+                            "OCarLauncherImprovedActivity' && sh -c "
+                            "'am start --display %d -n "
+                            "com.autonavi.minimap/com.autonavi.map.activity."
+                            "UcarMapActivity >/dev/null 2>&1; sleep 0.4; "
+                            "am force-stop com.oplus.ocar >/dev/null 2>&1; "
+                            "echo 1 > /data/local/tmp/carplay/"
+                            "ocar_stopped_for_amap'",
                             did, did);
                         (void)system(mcmd);
                     }).detach();
+                }
+                // "返回车机" card in the Car+ app grid. OCar's own handler
+                // expects a real CarCast client and does nothing on the
+                // virtual cast display.  End this AirPlay session instead,
+                // which makes the head unit fall back to its own UI.
+                if (tap_x >= 52 && tap_x <= 236 && tap_y >= 72 &&
+                    tap_y <= 253 && inject_display_id > 0) {
+                    const int did = inject_display_id;
+                    const int pid = static_cast<int>(getpid());
+                    std::thread([did, pid]() {
+                        char rcmd[768];
+                        std::snprintf(
+                            rcmd, sizeof(rcmd),
+                            "sleep 0.65; dumpsys activity activities | "
+                            "grep -A10 'Display #%d ' | grep -m1 "
+                            "topResumedActivity | grep -q "
+                            "'com.oplus.ocar/.launcher."
+                            "OCarLauncherImprovedActivity' && kill -TERM %d",
+                            did, pid);
+                        (void)system(rcmd);
+                    }).detach();
+                    logf("airplay: tap return-to-car card; ending session");
                 }
             }
         }
