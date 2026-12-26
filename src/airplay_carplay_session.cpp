@@ -5811,24 +5811,6 @@ struct AirPlayCarPlaySession::Impl {
         int hw_nals = 0;
         int64_t hw_last_status = now_mono_ms();
         while (running.load() && !hw_config_failed) {
-            // If the screenrecord stream stays on P-frames (static screen),
-            // re-send the last IDR (with SPS/PPS) up to 3 times (at +2/+4/+6 s)
-            // so a decoder that missed the initial IDR can still recover.
-            if (hw_config_done && !hw_idr.empty() && hw_idr_repeats < 3 &&
-                now_mono_ms() - hw_last_idr_ms >= 2000 &&
-                now_mono_ms() - hw_last_send_ms >= 2000) {
-                std::vector<uint8_t> au;
-                au.insert(au.end(), hw_sps.begin(), hw_sps.end());
-                au.insert(au.end(), hw_pps.begin(), hw_pps.end());
-                au.insert(au.end(), hw_idr.begin(), hw_idr.end());
-                const bool rok = send_video_annexb(au, now_mono_ns());
-                hw_last_idr_ms = now_mono_ms();
-                hw_last_send_ms = hw_last_idr_ms;
-                ++hw_idr_repeats;
-                logf("hardware video: repeated IDR frame #%d %s (%zu bytes)",
-                     hw_idr_repeats, rok ? "sent" : "send-failed", au.size());
-                if (!rok) hw_config_failed = true;
-            }
             ssize_t n = (pfd >= 0) ? read(pfd, buf, sizeof(buf)) : -1;
             if (n > 0) {
                 if (hw_bytes == 0) {

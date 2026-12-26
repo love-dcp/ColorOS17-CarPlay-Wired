@@ -541,11 +541,30 @@ public final class OcarCastHost {
                     MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
             fmt.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
             fmt.setInteger(MediaFormat.KEY_FRAME_RATE, 30);
-            fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
+            fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
             codec = MediaCodec.createEncoderByType("video/avc");
             codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             Surface inputSurface = codec.createInputSurface();
             codec.start();
+            // 画面切换后尽快给出新的 IDR，避免车机/WinPlay 在 P 帧上继续
+            // 解码旧参考帧造成糊屏/马赛克。每 1 秒请求一次同步帧。
+            Thread keyframeRequester = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    while (true) {
+                        try {
+                            Thread.sleep(1000);
+                            Bundle p = new Bundle();
+                            p.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
+                            codec.setParameters(p);
+                        } catch (Throwable t) {
+                            break;
+                        }
+                    }
+                }
+            }, "ocar-keyframe");
+            keyframeRequester.setDaemon(true);
+            keyframeRequester.start();
 
             android.os.Looper.prepareMainLooper();
             Class<?> at = Class.forName("android.app.ActivityThread");
