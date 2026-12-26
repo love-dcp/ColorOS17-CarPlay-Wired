@@ -1,96 +1,152 @@
-# ColorOS 17 直连 CarPlay（USB Gadget iPhone 仿真）
+# ColorOS 17 有线 CarPlay 直连（USB Gadget iPhone 仿真 + OCar Car+ 虚拟车机屏）
 
-> 把一台 **ColorOS 17 / OPPO（PKJ110，骁龙 8 Elite SM8750，KernelSU）** 手机伪装成
-> **USB iPhone 发送端**，直接插到**原生支持有线 CarPlay 的车机 USB 口**上，与车机
-> 完成 iPhone 侧的 USB 枚举切换、usbmux / Lockdown TLS / carkit iAP2 握手以及
-> NCM + AirPlay 会话。
+> 把一台 **ColorOS 17 / OPPO（PKJ110，SM8750，KernelSU root）** 手机伪装成
+> **USB iPhone 发送端**，插到原生支持有线 CarPlay 的车机 USB 口，完成 USB 角色切换、
+> iAP2 / MFi 3.0、AirPlay 配对与 RTSP 会话，并用 **OCar Car+** 在虚拟车机屏上渲染界面，
+> 把 H.264 视频、音频与触控送到车机。
 
-> **English** — Turn an Android phone (ColorOS 17 / OPPO PKJ110, rooted with KernelSU)
-> into a USB iPhone sender: expose iPhone USB descriptors through configfs +
-> FunctionFS, follow the head unit's vendor mode-switch handshake, and implement
-> the usbmux / Lockdown(TLS) / carkit-iAP2 / NCM / AirPlay stack in userspace.
+> **English** — Turn a rooted ColorOS 17 / OPPO phone into a wired USB iPhone sender:
+> iPhone USB descriptors + FunctionFS, iAP2/Apple authentication, AirPlay RTSP/H.264/audio/RTP,
+> plus an OCar Car+ virtual car display and an all-in-one control APK.
 
 ---
 
-## 1. 状态（重要）
+## 1. 状态
 
-**实验性项目，尚未在实车上跑通完整 CarPlay 会话。**
+**已在 Toyota Allion / Desay SV 车机上实车跑通完整有线 CarPlay 会话。**
+不是只跑通电脑回环；当前主流程是「手机做 USB device，车机做 host」。
 
 已打通 / 已验证：
 
-- FunctionFS v2（FS/HS/SS）从用户态写描述符；configfs 重新拼装 gadget（不需要重启）
-- 车机把手机认成 iPhone，并发出 `0x53` / `0x51` 厂商请求（USB 保持 device 模式）
-- 根据 `0x51` 重枚举成「类真 iPhone 的 6 个配置」布局（含内核 `ncm` 函数的 CDC 功能描述符）
-- 车机重新枚举并选中配置；手机侧的事件线程、EP1/EP2、NCM 线程全部就绪
-- 用户态 iPhone 协议栈 `iphone_stack`（usbmux / Lockdown plist / TLS / iAP2 / NCM-TCP）
-  通过自带 `--selftest-iphone` 自测
-- AirPlay 控制器会话（RTSP / pair-setup / pair-verify / auth-setup / 视频流）在电脑上
-  跑过 M3 loopback 自测
+- USB gadget：iPhone `0x05AC:0x12A8` 描述符、`0x53` / `0x51` 厂商请求、角色切换与重枚举
+- iAP2 / MFi 3.0 认证，以及 NCM 网络与设备侧 TCP
+- AirPlay：mDNS、RTSP、pair-setup / pair-verify、`/setup`、UDP timing、SETUP stream 110、dataPort
+- H.264 视频：MediaCodec 编码、Annex-B 发送、车机解码
+- 触控：车机 HID event channel（uuid 2，5 字节触摸报告）→ 虚拟显示坐标 → Android 输入注入
+- 音频：`REMOTE_SUBMIX` 采集 + AirPlay 音频流（PCM 48k 首选，AAC-LC 备选），已验证持续发送
+  （实测一次会话已发送 31,000+ 个 RTP 包）
+- Car+ 界面：OCar 以真实的非零 VirtualDisplay ID 启动，在 `1024×600@129dpi` 虚拟屏上渲染并编码
+- 高德地图：卡片点击后把 `UcarMapActivity` 拉到虚拟车机屏；首次协议页期间短暂停掉 OCar 去掉底栏遮挡，
+  退出高德后自动恢复 Car+ 桌面
+- 应用内返回：虚拟车机屏左上角悬浮玻璃“←”按钮
+- “返回车机”：结束 AirPlay 会话并恢复手机 USB
+- 手机分辨率保护：运行中持续兜底，helper 退出后由独立 root 守护恢复 `1080×2376 / 480dpi`
+- 统一 APK：界面、Root 服务、daemon、helper、OverlayService、脚本、图标全部打包为一个 APK
 
-当前卡点：
+当前未实现 / 后续项：
 
-- 车机在 6 配置布局里自动选的是 **config 2**，并且在 `0x53` 回复 `1` 时不断发 `0x51`
-  要求重新切换；回复其它值时车机直接静默。正在探测能令车机切换到 **config 6
-  （CarPlay 配置）** 或进入 usbmux 的应答值。详见 [`docs/PROTOCOL.md`](docs/PROTOCOL.md)。
+- 无线连接（Wi-Fi / 无线 CarPlay）：APK 内已留入口，目前是占位页面
+- 不同车机 / 不同 ColorOS 版本的兼容性适配
+- 更多第三方车机 App 的弹窗和全屏行为适配
 
 ---
 
 ## 2. 工作原理
 
 ```
-┌──────────────────────────── Android 手机 (ColorOS 17, root) ───────────────────────────┐
-│                                                                                         │
-│  carplay_usb_daemon                                                                     │
-│   ├─ USB gadget 层: /config/usb_gadget/g1 (configfs) + FunctionFS v2 描述符写入         │
-│   │     iphone profile  : 1 配置 = PTP + Apple Mobile Device (0xFF/0xFE/0x02)            │
-│   │     carplay profile : 6 配置 (见 docs/PROTOCOL.md)，b.6 = PTP + USBMUX +            │
-│   │                       AppleUSBEthernet + 2×NCM (内核 ncm 函数)                     │
-│   │     EP0 厂商请求     : 0x53 (查询) / 0x51 (切换并重枚举) / 0x52 等                  │
-│   ├─ iphone_stack (用户态 iPhone 协议层)                                                │
-│   │     usbmux (version / setup / TCP) → Lockdown (plist, TLS via 系统 BoringSSL)       │
-│   │     → carkit iAP2 (LINK + CSM: 0x1D00/0xAA00…/0x4300/0x4301)                        │
-│   │     → NCM 设备侧 IPv6/TCP（或 TAP `ncm0` 桥接内核协议栈）                          │
-│   └─ AirPlay 控制器会话 (airplay_carplay_session)                                       │
-│         RTSP / pair-setup / pair-verify / auth-setup / 音频视频流 / 触控 HID             │
-│                                                                                         │
-└─────────────────────────────────────────────────────────────────────────────────────────┘
-                                   │  USB-C (device 模式)
-                                   ▼
+┌──────────────────────────────── Android 手机 (ColorOS 17, KernelSU root) ──────────────────────────────┐
+│                                                                                                       │
+│  CarPlay 直连 APK (com.n.ocarhost)                                                                    │
+│   ├─ MainActivity / CarPlayService / 通知与日志                                                        │
+│   ├─ APK assets → /data/local/tmp/carplay/（daemon、.so、dex、脚本）                                   │
+│   └─ apk_session.sh (root) 管理会话                                                                │
+│                                                                                                       │
+│  carplay_usb_daemon                                                                                   │
+│   ├─ USB gadget / FunctionFS：iPhone 描述符、0x53/0x51 重枚举、角色切换                               │
+│   ├─ iphone_stack：usbmux / Lockdown / TLS / iAP2 / NCM-TCP                                            │
+│   └─ AirPlay 会话（airplay_carplay_session）                                                           │
+│         RTSP / pair-verify / /setup / SETUP stream 110 / 视频 / 音频 / 触控                            │
+│                                                                                                       │
+│  OcarCastHost (app_process helper)                                                                    │
+│   ├─ VirtualDisplay 1024×600 + MediaCodec H.264 输入 surface                                          │
+│   ├─ 通过 OCar Provider 以非零 displayId 启动 Car+ Launcher                                            │
+│   ├─ 监听车机 HID 触控并注入虚拟屏；高德跳转；返回车机卡片                                               │
+│   └─ 启动 AudioCaptureHost（REMOTE_SUBMIX）采集音频                                                    │
+│                                                                                                       │
+│  OverlayService (com.n.ocarhost)                                                                      │
+│   └─ 虚拟车机屏左上角液态玻璃“←”返回按钮                                                              │
+│                                                                                                       │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────┘
+                                    │ USB-C (device 模式) / NCM + USB
+                                    ▼
                      车机 USB 口（原生有线 CarPlay 主机，host 模式）
 ```
 
-- **不切 USB Host**：手机始终做 USB device，由车机 host 枚举并最终选中 CarPlay 配置。
-- 早期还实现过「手机切 Host 去连车机」的路线（`usb_host_iap2.cpp` / `iap2_protocol.cpp`），
-  现在作为遗留代码保留，主流程不使用。
+关键点：
+
+- 手机保持在 **USB device / peripheral** 模式，由车机 host 枚举。
+- 车机 `/info` 报告显示区为 `1024×600`；OCar 以 `launchDisplayId` + 屏幕尺寸参数启动。
+- 应用必须运行在真实的非零虚拟显示 ID 上，使用 `launchDisplayId=0` 时 OCar 会拒绝启动应用。
+- 音频使用车机 `dataPort` 发送 RTP，`streamType=100` 为 PCM，`102` 为 AAC；支持
+  `nativeAirplayAudioCandidates` 自动选档。
+- 虚拟显示账号下主屏保持用户桌面，不修改主屏分辨率；分辨率保护只恢复系统显示模式与密度。
 
 ---
 
 ## 3. 仓库结构
 
 ```
-src/
-  carplay_usb_daemon.cpp      主守护进程：gadget / FunctionFS / 6 配置重枚举 / 厂商请求 / 线程
-  iphone_stack.cpp/.hpp       用户态 iPhone 协议栈：plist、TLS、usbmux、Lockdown、iAP2、NCM
-  airplay_carplay_session.cpp/.hpp  AirPlay 控制器会话（RTSP/配对/流/触控），含 FakeJniEnv
-  airplay_fallback_h264.inc   测试用 H.264 帧数据
-  iap2_protocol.cpp/.hpp      内置 iAP2 链路/CSM 引擎（Host 模式遗留）
-  usb_host_iap2.cpp/.hpp      USB Host (usbdevfs) 侧 iAP2 设备发现（遗留）
+ocarhost/                       OCar 虚拟车机屏 helper + 悬浮返回按钮
+  src/com/n/ocarhost/
+    OcarCastHost.java           VirtualDisplay / MediaCodec / OCar 启动 / 触控注入 / 高德与返回车机逻辑
+    AudioCaptureHost.java       REMOTE_SUBMIX PCM / AAC-LC 采集
+    OverlayService.java         虚拟屏悬浮返回按钮
+    GlassOverlayButton.java     液态玻璃圆形返回按钮
+    HostActivity.java / SurfaceProvider.java / RootBridge.java
+  AndroidManifest.xml
+  build_host.ps1               构建 helper APK / dex
+
+carplay_app/                    统一 APK 源码与构建
+  src/com/n/ocarhost/
+    MainActivity.java           Liquid Glass 主界面
+    CarPlayService.java         前台服务、Root 授权、资产释放、会话状态
+    AssetInstaller.java         APK assets → /data/local/tmp/carplay
+    Shell.java                  /system/bin/su -c 执行器
+    WirelessActivity.java       无线连接预留入口
+    LogActivity.java / LogReader.java
+    AuroraBackgroundView.java   极光动态背景
+    GlassPanel.java             玻璃卡片
+    LiquidButton.java           交互胶囊按钮
+    StatusOrbView.java          状态球
+    LiquidBottomBar.java        玻璃底部栏
+  scripts/apk_session.sh        root 会话守护与清理
+  res/                          自适应 / 单色 / 传统图标资源
+  AndroidManifest.xml
+  build_app.ps1
+  make_icon.py
+  README.md
+
 scripts/
-  start_carplay_wired.sh      启动脚本：配置 Apple 身份 gadget、挂 FunctionFS、起 daemon、看门狗自动还原
-  restore_oppo_usb.sh         还原原始 OPPO USB 配置（VID 22D9:2769 / mtp,adb）
-docs/
-  PROTOCOL.md                 车机 USB 切换握手与配置布局的实测记录
-  SPEC_M1_USB_DAEMON.md       里程碑 1 设计（USB device 伪装 + 0x53/0x51）
-  SPEC_M2_HOST_IAP2.md        里程碑 2 设计（Host 模式 iAP2，遗留）
-  SPEC_M3_AIRPLAY_VIDEO.md    里程碑 3 设计（AirPlay 视频/触控）
-build.bat / build.sh          构建设备端可执行文件
+  start_carplay_wired.sh        手动启动：配置 Apple iPhone gadget、挂 FunctionFS、起 daemon、看门狗
+  restore_oppo_usb.sh           恢复原始 OPPO USB（VID/PID、mtb,adb、描述符）
+  restore_phone_resolution.sh   恢复手机 FHD 1080×2376 / 480dpi
+  restore_phone_resolution.sh
+
+src/
+  carplay_usb_daemon.cpp        主守护进程
+  airplay_carplay_session.cpp/.hpp  AirPlay 视频 / 音频 / 触控 / OCar helper 调度
+  iphone_stack.cpp/.hpp         usbmux / Lockdown / TLS / iAP2 / NCM
+  iap2_protocol.cpp/.hpp        内置 iAP2 引擎（遗留）
+  usb_host_iap2.cpp/.hpp        早期 Host 模式（遗留）
+  airplay_fallback_h264.inc     自测 H.264 帧
+
+docs/                           协议与阶段说明
+bin/                            本地构建产物（不提交）
+logs/                           本地日志（不提交）
 ```
 
 ---
 
 ## 4. 构建
 
-依赖：Android NDK（r29 实测，`aarch64-linux-android35-clang++`），C++17，只链接 `libdl`。
+依赖：
+
+- Android NDK r29（`aarch64-linux-android35-clang++`，C++17）
+- Android SDK build-tools 37.0.0、android-36 平台
+- JDK 25（`C:\Program Files\Java\jdk-25.0.3`，当前脚本路径）
+- 本机准备 `libcardeck_protocol.so`（DiPlay 协议库；仓库不提交第三方二进制）
+
+### 4.1 daemon
 
 Windows：
 
@@ -106,96 +162,86 @@ export ANDROID_NDK_HOME=$HOME/Android/Sdk/ndk/29.0.14206865
 bash build.sh
 ```
 
-产物：`bin/carplay_usb_daemon`（arm64 静态 libstdc++，约 3.4 MB）。
+产物：`bin/carplay_usb_daemon`。
+
+### 4.2 helper
+
+```powershell
+powershell -ExecutionPolicy Bypass -File ocarhost\build_host.ps1
+```
+
+产物：`ocarhost\ocarhost.dex`、`ocarhost\ocarhost.apk`。
+
+### 4.3 统一 APK
+
+需要本机已有的以下文件（不在 Git 跟踪范围内）：
+
+- `bin\carplay_usb_daemon`
+- `libcardeck_protocol.so`
+- `ocarhost\ocarhost.dex`
+- `scripts\start_carplay_wired.sh`
+- `scripts\restore_oppo_usb.sh`
+- `scripts\restore_phone_resolution.sh`
+
+```powershell
+powershell -ExecutionPolicy Bypass -File carplay_app\build_app.ps1
+```
+
+产物：`carplay_app\CarPlay-APP.apk`（包名 `com.n.ocarhost`，debug 签名）。
 
 ---
 
-## 5. 部署与使用
+## 5. 使用
 
-手机要求（参考环境：OPPO PKJ110 / ColorOS 17 / KernelSU root）：
+手机要求：ColorOS 17 / OPPO PKJ110、KernelSU root、USB 可切 gadget、`/config/usb_gadget/g1` 可写。
 
-- root 可用（KernelSU），`/config/usb_gadget/g1` 可写
-- 内核带 `libcomposite`、`usb_f_fs`（FunctionFS）、`usb_f_ncm`（或 `ncm` 函数）
-- 系统 BoringSSL：`/apex/com.android.conscrypt/lib64/libssl.so`、`libcrypto.so`
+### 5.1 推荐方式：APK
 
-### 5.1 设备端文件
+1. 安装 `CarPlay-APP.apk`。
+2. 打开 **CarPlay 直连**；若 Root 未授权，点“打开 KernelSU 授权”并在 KernelSU 超级用户中允许
+   `com.n.ocarhost`；Root 已授权时状态卡片会显示“已授权”。
+3. 点 **开始连接车机**（或轻触状态球）。首次启动会切换 USB gadget，电脑端 ADB 会暂时断开，这是正常的。
+4. 连接后：
+   - 车机显示 Car+ 桌面；
+   - 音频走车机；
+   - 第三方应用左上角出现液态玻璃“←”返回按钮；
+   - 高德卡片打开导航；首次协议页按钮不被 Car+ 底栏遮挡；
+   - 点“返回车机”卡片结束 AirPlay 会话。
+5. 停止：在 APK 点“断开连接”、点通知栏“停止”，或点车机上的“返回车机”。
 
-全部放在 `/data/local/tmp/carplay/`：
-
-```
-carplay_usb_daemon
-start_carplay_wired.sh
-restore_oppo_usb.sh
-iphone_device_pub_pkcs1.pem    # Lockdown DevicePublicKey (PKCS#1 "RSA PUBLIC KEY")
-iphone_device_cert.pem         # 自签证书 (X.509)
-iphone_device_key.pem          # 对应私钥 (TLS 用)
-```
-
-身份文件自行生成（**不要把它们提交到仓库**）：
-
-```sh
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out iphone_device_key.pem
-openssl req -new -x509 -key iphone_device_key.pem -out iphone_device_cert.pem \
-    -days 3650 -subj "/CN=iPhone-Device"
-openssl rsa -in iphone_device_key.pem -RSAPublicKey_out -out iphone_device_pub_pkcs1.pem
-chmod 600 iphone_device_key.pem
-```
-
-### 5.2 启动 / 还原
+### 5.2 手动脚本方式（调试用）
 
 ```sh
 adb push bin/carplay_usb_daemon /data/local/tmp/carplay/
-adb push scripts/start_carplay_wired.sh scripts/restore_oppo_usb.sh /data/local/tmp/carplay/
-adb push iphone_device_*.pem /data/local/tmp/carplay/
+adb push scripts/start_carplay_wired.sh scripts/restore_oppo_usb.sh \
+         scripts/restore_phone_resolution.sh /data/local/tmp/carplay/
 adb shell su -c 'chmod 755 /data/local/tmp/carplay/*.sh /data/local/tmp/carplay/carplay_usb_daemon'
 
-# 在手机上（MT 管理器终端 / adb shell su）：
-/system/bin/sh /data/local/tmp/carplay/start_carplay_wired.sh 120
+# 手机上以 root 运行；timeout 单位秒，到时会自动 restore
+/system/bin/sh /data/local/tmp/carplay/start_carplay_wired.sh --timeout 3600
 ```
 
-- `120` 是看门狗秒数；到点或收到 INT/TERM 会自动调用 `restore_oppo_usb.sh` 还原 USB，
-  恢复 adb（`mtp,adb`）。
-- 也可以随时手动还原：
+日志：`/data/local/tmp/carplay/daemon.log`、`start.log`、`ocarhost.log`、`apk_session.log`。
+
+### 5.3 自测
 
 ```sh
-/system/bin/sh /data/local/tmp/carplay/restore_oppo_usb.sh
-```
-
-- 日志：`/data/local/tmp/carplay/daemon.log`、`start.log`。
-
-脚本说明：
-
-- `start_carplay_wired.sh [timeout] [--usb-profile iap2|iphone|carplay] [--timeout N]`：
-  `iphone` 为默认（先以 PTP + Apple Mobile Device 枚举，等车机 `0x51` 后重枚举为 6 配置）。
-- 环境变量 `CARPLAY_EXTRA_ARGS` 可以附加守护进程参数（例如 `--test-carplay-reenum`）。
-
-### 5.3 守护进程自测
-
-```sh
-/data/local/tmp/carplay/carplay_usb_daemon --selftest-iphone   # usbmux/Lockdown/iAP2 单元自测
-/data/local/tmp/carplay/carplay_usb_daemon --selftest          # iAP2 + M3 回环自测
-/data/local/tmp/carplay/carplay_usb_daemon --selftest-m3       # AirPlay 回环
-/data/local/tmp/carplay/carplay_usb_daemon --dump-usb          # 切 Host 枚举 USB 设备（需要车机/对端 host）
+/data/local/tmp/carplay/carplay_usb_daemon --selftest-m3       # AirPlay 回环自测
+/data/local/tmp/carplay/carplay_usb_daemon --selftest-iphone   # usbmux/Lockdown/iAP2 自测
 ```
 
 ---
 
-## 6. 已知问题 / 待办
+## 6. 已知事项
 
-- **车机切不到 config 6**：见 [`docs/PROTOCOL.md`](docs/PROTOCOL.md)，正在探测 `0x53`
-  的应答语义；目前能确认车机在 6 配置下自选 config 2。
-- 6 配置下第二次重枚举时偶发 `UDC <- none` 阻塞数十秒。
-- `airplay_carplay_session` 的 Rust 引擎路径依赖 DiPlay 的 `libcardeck_protocol.so`
-  （本仓库不包含该文件，改用内置 C++ 引擎即可）。
-- iAP2 认证（0xAA02/0xAA03）目前是占位/单通实现，未接真实 MFi 协处理器。
-
----
-
-## 7. 参考
-
-- [DiPlay-Legacy-Android](https://gitee.com/JingRuirui/DiPlay-Legacy-Android) —— 反向方向
-  （安卓做接收端、iPhone 做发送端）的实现，本项目参考了其 usbmux/Lockdown/iAP2 细节。
-- [DiPlay README 中文](https://github.com/shihabal3amri/DiPlay/blob/main/README.zh-CN.md)
-
-本仓库不包含任何第三方二进制或私钥；`libcardeck_protocol.so`、DiPlay APK、日志、
-分析用的参考仓库与抓包均未提交。
+- **无线连接**：同一 APK 已保留“无线连接 · 预留”入口，当前只显示占位说明；后续接入
+  Wi-Fi 发现、无线 AirPlay、音频与触控通道。
+- **高德首次协议页**：打开高德时临时 `force-stop com.oplus.ocar` 移除 Car+ 底栏遮挡；
+  高德退出后 helper 会自动重启 OCar 桌面。协议确认一次后可正常使用。
+- **返回车机**：点应用页“返回车机”卡片会向 daemon 发送 `SIGTERM` 结束 AirPlay 会话并恢复 USB；
+  具体车机是否立即回到原界面取决于车机自身策略。
+- **OCar 首页分页**：Car+ 多应用页面滑动仍沿用 OCar 自身分页逻辑，回主页面以 OCar 的 Home 按钮为准。
+- **分辨率保护**：APK / helper 会保存并恢复 `oplus_customize_screen_resolution_adjust` 与 `wm density`；
+  `restore_oppo_usb.sh` 已移除 `wm size reset` / `wm density reset`，避免清理时覆盖 480dpi。
+- `libcardeck_protocol.so`、日志、抓包、签名私钥、第三方二进制不提交到仓库。
+- 早期 USB Host 模式代码（`usb_host_iap2.cpp` / `iap2_protocol.cpp`）仅作为遗留参考保留。
