@@ -211,6 +211,34 @@ public final class OcarCastHost {
                 + " density=" + density);
     }
 
+    private static void startAmapExitMonitor(final int displayId) {
+        Thread th = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                while (true) {
+                    try {
+                        Thread.sleep(1000);
+                        File flag = new File(AMAP_STOPPED_FLAG);
+                        if (!flag.exists()) continue;
+                        String pkg = topPackageFromLine(topActivityLine(displayId));
+                        if (!pkg.equals("com.autonavi.minimap")
+                                && !pkg.startsWith("com.oplus.ocar")) {
+                            if (flag.delete()) {
+                                log("Amap closed (top=" + pkg
+                                        + "); restart OCar");
+                                restartOcarLauncher(displayId, castW, castH, castDpi);
+                            }
+                        }
+                    } catch (Throwable t) {
+                        log("Amap exit monitor: " + t);
+                    }
+                }
+            }
+        });
+        th.setDaemon(true);
+        th.start();
+    }
+
     private static void startDetachedExitGuard(final int helperPid) {
         String cmd = "nohup sh -c 'while kill -0 " + helperPid
                 + " 2>/dev/null; do sleep 2; done; "
@@ -504,6 +532,7 @@ public final class OcarCastHost {
         try {
             log("start " + w + "x" + h + "@" + dpi + " bitrate=" + bitrate);
             savePhoneDisplayState();
+            runSh("rm -f " + AMAP_STOPPED_FLAG);
             startDetachedExitGuard(android.os.Process.myPid());
             runSh("am force-stop com.oplus.ocar; am force-stop com.n.carplayui");
 
@@ -567,6 +596,7 @@ public final class OcarCastHost {
             }).start();
             try {
                 startOverlayService(displayId);
+                startAmapExitMonitor(displayId);
             } catch (Throwable t) {
                 log("startOverlayService failed: " + t);
             }
