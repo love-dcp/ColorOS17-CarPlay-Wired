@@ -3726,6 +3726,7 @@ struct AirPlayCarPlaySession::Impl {
                 "am force-stop com.oplus.ocar >/dev/null 2>&1; "
                 "am force-stop com.n.carplayui >/dev/null 2>&1; "
                 "wm size reset >/dev/null 2>&1; "
+                "wm size 1080x2376 >/dev/null 2>&1; "
                 "wm density reset >/dev/null 2>&1; "
                 "settings put system accelerometer_rotation 1 >/dev/null "
                 "2>&1; "
