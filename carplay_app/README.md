@@ -1,0 +1,73 @@
+# CarPlay 直连 APK（com.n.ocarhost）
+
+一个 APK 集成：控制界面、Root 会话服务、USB gadget 启动/恢复、AirPlay daemon、OCar 虚拟车机屏 helper、悬浮返回按钮、音频采集、分辨率保护和日志。
+
+## 使用
+
+1. 安装 `CarPlay-APP.apk`。
+2. 首次打开如果显示 `Root：未授权`，点 **打开 KernelSU 授权**，在 KernelSU 的
+   “超级用户”里给 **CarPlay 直连（com.n.ocarhost）** 打开权限；也可以直接点
+   “开始连接车机”触发授权后允许。
+3. 点击 **开始连接车机**。首次启动会短暂切换 USB gadget，此时手机与电脑的
+   ADB 会断开，这是正常现象。
+4. 连接过程中：
+   - 车机显示 Car+（OCar）桌面；
+   - 声音走 AirPlay 到车机；
+   - 手机分辨率在后台保持 1080×2376 / 480dpi；
+   - 第三方应用左上角有半透明“←”悬浮返回按钮；
+   - 高德打开时会暂时关闭 Car+ 桌面栏，协议页按钮可点；退出高德后自动回 Car+。
+5. 停止：在 App 点 **断开连接**，或点通知栏里的 **停止**，或直接点车机上的
+   “返回车机”卡片。
+
+## 当前版本功能
+
+- 有线 USB 直连（iPhone USB profile + MFi/iAP2 + CarPlay AirPlay）
+- Car+ 虚拟车机屏（VirtualDisplay + MediaCodec H.264）
+- 触摸/拖动注入
+- REMOTE_SUBMIX 音频采集，PCM 48k / AAC 自动选档
+- 手机分辨率自动保护（运行中持续检查 + helper 退出后的独立守护进程）
+- 高德导航跳转到虚拟车机屏
+- 高德首次协议页不被 Car+ 底栏遮挡（高德在前台时暂时停掉 OCar，退出后恢复）
+- “返回车机”卡片结束 AirPlay 会话并恢复手机 USB
+- 左上角悬浮返回按钮（第三方应用返回 / 高德退出 / OCar 页面 BACK）
+- 日志查看器
+- **无线连接入口（预留，当前为占位页面）**
+
+## 构建
+
+需要本机 Android SDK、JDK 25（当前脚本路径）以及以下运行时输入文件：
+
+- `..\bin\carplay_usb_daemon`
+- `..\libcardeck_protocol.so`
+- `..\ocarhost\ocarhost.dex`
+- `..\scripts\start_carplay_wired.sh`
+- `..\scripts\restore_oppo_usb.sh`
+- `..\scripts\restore_phone_resolution.sh`
+
+执行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build_app.ps1
+```
+
+输出：`CarPlay-APP.apk`（包名 `com.n.ocarhost`，debug 签名）。
+
+## 代码结构
+
+- `src/com/n/ocarhost/MainActivity.java`：主界面
+- `CarPlayService.java`：前台服务、Root 命令、资产释放、状态通知
+- `AssetInstaller.java`：把 APK assets 拷贝到 `/data/local/tmp/carplay`
+- `WirelessActivity.java`：无线连接预留入口
+- `LogActivity.java` / `LogReader.java`：日志查看
+- `Shell.java`：`/system/bin/su -c` 执行器
+- `scripts/apk_session.sh`：root 会话守护脚本，管理
+  `start_carplay_wired.sh`、daemon 生命周期和恢复
+- 复用 `ocarhost/src/com/n/ocarhost` 现有 helper/Overlay 代码
+
+## 说明
+
+- 不依赖 LSPosed，不需要单独的 KernelSU 模块；只使用手机已有的 KernelSU Root 授权。
+- `ocarhost.dex` 作为 asset 保留，是为了 daemon 仍通过
+  `CLASSPATH=/data/local/tmp/carplay/ocarhost.dex app_process ...` 启动 helper；
+  主 APK 自身也包含同一套 helper 类和 OverlayService。
+- 无线连接目前只预留界面入口，后续在同一 APK 中加入 Wi-Fi 发现、无线 AirPlay 会话。
