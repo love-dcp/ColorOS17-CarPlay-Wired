@@ -79,7 +79,7 @@
 - 应用必须运行在真实的非零虚拟显示 ID 上，使用 `launchDisplayId=0` 时 OCar 会拒绝启动应用。
 - 音频使用车机 `dataPort` 发送 RTP，`streamType=100` 为 PCM，`102` 为 AAC；支持
   `nativeAirplayAudioCandidates` 自动选档。
-- 虚拟显示账号下主屏保持用户桌面，不修改主屏分辨率；分辨率保护只恢复系统显示模式与密度。
+- 该方案下手机主屏保持用户桌面，不修改主屏分辨率；分辨率保护只恢复系统显示模式与密度。
 
 ---
 
@@ -118,9 +118,8 @@ carplay_app/                    统一 APK 源码与构建
 
 scripts/
   start_carplay_wired.sh        手动启动：配置 Apple iPhone gadget、挂 FunctionFS、起 daemon、看门狗
-  restore_oppo_usb.sh           恢复原始 OPPO USB（VID/PID、mtb,adb、描述符）
+  restore_oppo_usb.sh           恢复原始 OPPO USB（VID/PID、mtp,adb、描述符）
   restore_phone_resolution.sh   恢复手机 FHD 1080×2376 / 480dpi
-  restore_phone_resolution.sh
 
 src/
   carplay_usb_daemon.cpp        主守护进程
