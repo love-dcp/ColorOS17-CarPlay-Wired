@@ -2710,6 +2710,57 @@ int json_opt_int(const std::string& json, const char* key, int defval = 0) {
     return static_cast<int>(neg ? -v : v);
 }
 
+// Extract displays[0].widthPixels/heightPixels from an AirPlay /info event.
+// The first /info exchange can carry an empty displays array; the post-setup
+// info event is the one that advertises the head unit's real framebuffer
+// (e.g. 1024x600 on the Desay SV unit).
+bool parse_info_display_size(const std::string& ev, int& w, int& h) {
+    w = 0;
+    h = 0;
+    size_t d = ev.find("\"displays\"");
+    if (d == std::string::npos) return false;
+    size_t arr = ev.find('[', d);
+    if (arr == std::string::npos) return false;
+    size_t obj = ev.find('{', arr);
+    if (obj == std::string::npos) return false;
+    size_t arr_end = ev.find(']', arr);
+    if (arr_end != std::string::npos && obj > arr_end) return false;
+    size_t obj_end = ev.find('}', obj);
+    if (obj_end == std::string::npos) return false;
+    std::string first = ev.substr(obj, obj_end - obj + 1);
+    w = json_opt_int(first, "widthPixels", 0);
+    h = json_opt_int(first, "heightPixels", 0);
+    return w >= 64 && h >= 64 && w <= 4096 && h <= 4096;
+}
+
+// Replicates OCar ScreenUtils density fallback for a car display when the car
+// protocol did not provide an explicit screenDpi.  The known exact-resolution
+// table is in OCar ScreenUtils.<clinit>; other resolutions use the aspect /
+// diagonal heuristic (1024x600 -> 128 dpi).
+int car_ui_dpi_for(int w, int h) {
+    if ((w == 1280 && h == 720) || (w == 1920 && h == 720) ||
+        (w == 1920 && h == 1080)) {
+        return 160;
+    }
+    if (w == 1440 && h == 1920) return 182;
+    if (w == 1280 && h == 480) return 116;
+    if (w <= 0 || h <= 0) return 160;
+    const double max_side = static_cast<double>(w > h ? w : h);
+    const double min_side = static_cast<double>(w > h ? h : w);
+    const double ratio = max_side / min_side;
+    const double diag = std::sqrt(static_cast<double>(w) * w +
+                                  static_cast<double>(h) * h);
+    if (ratio >= 2.0) {
+        if (diag >= 2800.0) return static_cast<int>(diag / 15.2);
+        if (diag >= 10.0) return static_cast<int>(diag / 12.8);
+    } else if (ratio >= 1.0) {
+        if (diag >= 2800.0) return static_cast<int>(diag / 15.2);
+        if (diag >= 1800.0) return static_cast<int>(diag / 11.8);
+        if (diag >= 10.0) return static_cast<int>(diag / 9.2);
+    }
+    return 160;
+}
+
 bool file_write_private(const std::string& path, const std::string& data) {
     std::string tmp = path + ".tmp." + std::to_string(static_cast<long>(getpid()));
     int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
@@ -2818,7 +2869,14 @@ struct AirPlayCarPlaySession::Impl {
     uint16_t mdns_last_port = 0;
 
     FILE* inject_pipe = nullptr;
-    std::vector<bool> last_down;
+    struct TouchInjectSlot {
+        bool down = false;
+        int last_x = -1;
+        int last_y = -1;
+        int64_t last_move_ms = 0;
+    };
+    std::vector<TouchInjectSlot> inject_slots;
+    bool last_hid_touch_down = false;
 
     bool start();
     void stop();
@@ -3297,6 +3355,7 @@ struct AirPlayCarPlaySession::Impl {
                         if (!ej.empty()) {
                             logf("airplay: event-channel %zu bytes: %.420s",
                                  ej.size(), ej.c_str());
+                            process_event_channel_json(ej);
                         }
                         pump_event_outbound();
                     } else {
@@ -3323,33 +3382,52 @@ struct AirPlayCarPlaySession::Impl {
                      "ownership declared)");
             }
             // Switch the capture source from the regular phone screen to the
-            // OPPO Car+ desktop (OCarLauncherImprovedActivity).  That activity
-            // only renders when OCar's RunningMode is CAST, so enter Cast mode
-            // first through OCar's exported OCarEntryProvider, then launch the
-            // launcher on display 0.  Make the display exactly 1280x720
-            // landscape so screenrecord --size 1280x720 produces a full-bleed
-            // 16:9 Car+ frame.
+            // OPPO Car+ desktop (OCarLauncherImprovedActivity).  Use the car
+            // display size advertised in /info and OCar's own density fallback
+            // (ScreenUtils: 1024x600 -> 128dpi), pass the car screen metrics
+            // into startOCarLauncher, and make display 0 the same logical
+            // resolution so screenrecord and touch coordinates are 1:1.
             {
-                int rc = system(
+                const int car_w = cfg.screen_width > 0 ? cfg.screen_width : 1280;
+                const int car_h = cfg.screen_height > 0 ? cfg.screen_height : 720;
+                const int ui_dpi = car_ui_dpi_for(car_w, car_h);
+                const bool landscape = car_w >= car_h;
+                const int wm_w = landscape ? car_h : car_w;
+                const int wm_h = landscape ? car_w : car_h;
+                const int rotation = landscape ? 1 : 0;
+                std::string cmd =
                     "am force-stop com.n.carplayui >/dev/null 2>&1; "
                     "am force-stop com.oplus.ocar >/dev/null 2>&1; "
-                    "wm size 720x1280 >/dev/null 2>&1; "
+                    "wm size " + std::to_string(wm_w) + "x" +
+                    std::to_string(wm_h) + " >/dev/null 2>&1; "
+                    "wm density " + std::to_string(ui_dpi) +
+                    " >/dev/null 2>&1; "
                     "settings put system accelerometer_rotation 0 "
                     ">/dev/null 2>&1; "
-                    "settings put system user_rotation 1 >/dev/null 2>&1; "
+                    "settings put system user_rotation " +
+                    std::to_string(rotation) + " >/dev/null 2>&1; "
                     "sleep 0.5; "
                     "content call --uri "
                     "content://com.oplus.ocar.OCarEntryProvider "
                     "--method startOCarLauncher "
                     "--extra android.activity.launchDisplayId:i:0 "
+                    "--extra com.oplus.ocar.screenWidthPx:i:" +
+                    std::to_string(car_w) + " "
+                    "--extra com.oplus.ocar.screenHeightPx:i:" +
+                    std::to_string(car_h) + " "
+                    "--extra com.oplus.ocar.screenDpi:i:" +
+                    std::to_string(ui_dpi) + " "
+                    "--extra com.oplus.ocar.screenZoomLevel:i:1 "
                     ">/dev/null 2>&1; "
                     "sleep 2; "
                     "am start -n "
                     "com.oplus.ocar/.launcher.OCarLauncherImprovedActivity "
-                    ">/dev/null 2>&1");
+                    ">/dev/null 2>&1";
+                int rc = system(cmd.c_str());
                 carplay_ui_started = true;
-                logf("airplay: OCar Car+ launcher launched (rc=%d, RunningMode="
-                     "CAST, wm size 720x1280 landscape)", rc);
+                logf("airplay: OCar Car+ launcher launched (rc=%d, car=%dx%d "
+                     "dpi=%d, wm=%dx%d rot=%d)", rc, car_w, car_h, ui_dpi,
+                     wm_w, wm_h, rotation);
             }
             request_screen_stream();
         };
@@ -3367,6 +3445,20 @@ struct AirPlayCarPlaySession::Impl {
                 logf("airplay: event json: %s", short_ev.c_str());
             }
             if (type == "info") {
+                int dw = 0;
+                int dh = 0;
+                if (parse_info_display_size(ev, dw, dh)) {
+                    if (cfg.screen_width != static_cast<uint16_t>(dw) ||
+                        cfg.screen_height != static_cast<uint16_t>(dh)) {
+                        cfg.screen_width = static_cast<uint16_t>(dw);
+                        cfg.screen_height = static_cast<uint16_t>(dh);
+                        cfg.canvas_width = static_cast<float>(dw);
+                        cfg.canvas_height = static_cast<float>(dh);
+                        cfg.phone_width = dw;
+                        cfg.phone_height = dh;
+                        logf("airplay: car display from /info = %dx%d", dw, dh);
+                    }
+                }
                 if (!pairing_started) {
                     pairing_started = true;
                     std::string sev;
@@ -3634,6 +3726,7 @@ struct AirPlayCarPlaySession::Impl {
                 "am force-stop com.oplus.ocar >/dev/null 2>&1; "
                 "am force-stop com.n.carplayui >/dev/null 2>&1; "
                 "wm size reset >/dev/null 2>&1; "
+                "wm density reset >/dev/null 2>&1; "
                 "settings put system accelerometer_rotation 1 >/dev/null "
                 "2>&1; "
                 "settings put system user_rotation 0 >/dev/null 2>&1; "
@@ -3792,30 +3885,135 @@ struct AirPlayCarPlaySession::Impl {
         return sent;
     }
 
+    void inject_shell_cmd(const char* cmd) {
+        if (!cfg.enable_touch_injection || cfg.selftest_mode) return;
+        if (inject_pipe == nullptr) {
+            inject_pipe = popen("/system/bin/sh", "w");
+        }
+        if (inject_pipe != nullptr) {
+            fprintf(inject_pipe, "%s\n", cmd);
+            fflush(inject_pipe);
+        }
+    }
+
     void maybe_inject_touch(const TouchContact& c) {
         if (!cfg.enable_touch_injection || cfg.selftest_mode) return;
         float cw = cfg.canvas_width > 1.0f ? cfg.canvas_width : 1280.0f;
         float ch = cfg.canvas_height > 1.0f ? cfg.canvas_height : 720.0f;
+        const int pw = cfg.phone_width > 0 ? cfg.phone_width : 1280;
+        const int ph = cfg.phone_height > 0 ? cfg.phone_height : 720;
         int px = static_cast<int>(
-            std::lround((c.x / cw) * static_cast<float>(cfg.phone_width)));
+            std::lround((c.x / cw) * static_cast<float>(pw)));
         int py = static_cast<int>(
-            std::lround((c.y / ch) * static_cast<float>(cfg.phone_height)));
+            std::lround((c.y / ch) * static_cast<float>(ph)));
         if (px < 0) px = 0;
-        if (px >= cfg.phone_width) px = cfg.phone_width - 1;
+        if (px >= pw) px = pw - 1;
         if (py < 0) py = 0;
-        if (py >= cfg.phone_height) py = cfg.phone_height - 1;
+        if (py >= ph) py = ph - 1;
         size_t slot = static_cast<size_t>(c.slot >= 0 ? c.slot : 0);
-        if (slot >= last_down.size()) last_down.resize(slot + 1, false);
-        bool prev = last_down[slot];
-        last_down[slot] = c.down;
-        if (c.down && !prev) {
-            if (inject_pipe == nullptr) {
-                inject_pipe = popen("/system/bin/sh", "w");
+        if (slot >= inject_slots.size()) inject_slots.resize(slot + 1);
+        auto& st = inject_slots[slot];
+        const int64_t now = now_mono_ms();
+        char cmd[96];
+        if (c.down) {
+            if (!st.down) {
+                st.down = true;
+                st.last_x = px;
+                st.last_y = py;
+                st.last_move_ms = now;
+                std::snprintf(cmd, sizeof(cmd),
+                              "input -d 0 motionevent DOWN %d %d", px, py);
+                inject_shell_cmd(cmd);
+            } else if (now - st.last_move_ms >= 100 &&
+                       (px != st.last_x || py != st.last_y)) {
+                // input motionevent spawns an ART process (~100ms on this
+                // phone), so coalesce moves to roughly 10Hz to keep the drag
+                // stream responsive without building a huge shell backlog.
+                st.last_x = px;
+                st.last_y = py;
+                st.last_move_ms = now;
+                std::snprintf(cmd, sizeof(cmd),
+                              "input -d 0 motionevent MOVE %d %d", px, py);
+                inject_shell_cmd(cmd);
             }
-            if (inject_pipe != nullptr) {
-                fprintf(inject_pipe, "input tap %d %d\n", px, py);
-                fflush(inject_pipe);
+        } else if (st.down) {
+            st.down = false;
+            st.last_x = px;
+            st.last_y = py;
+            st.last_move_ms = now;
+            std::snprintf(cmd, sizeof(cmd),
+                          "input -d 0 motionevent UP %d %d", px, py);
+            inject_shell_cmd(cmd);
+        }
+    }
+
+    // OCar/AirPlay event-channel command:
+    //   {"type":"command","body":{"hidReport":[1,xLo,xHi,yLo,yHi],
+    //    "uuid":"2","type":"hidSendReport"}}
+    // uuid 2 on the Desay SV unit is its 5-byte touch device (TipSwitch +
+    // u16le X + u16le Y, same layout as the HID self-test descriptor).
+    void handle_hid_send_report(const std::vector<uint8_t>& report,
+                                const std::string& uuid) {
+        if (report.size() != 5) return;  // 1-byte media keys etc.
+        const bool down = (report[0] & 0x01) != 0;
+        const int x = static_cast<int>(report[1]) |
+                      (static_cast<int>(report[2]) << 8);
+        const int y = static_cast<int>(report[3]) |
+                      (static_cast<int>(report[4]) << 8);
+        if (down != last_hid_touch_down) {
+            last_hid_touch_down = down;
+            logf("airplay: HID touch %s uuid=%s x=%d y=%d display=%dx%d",
+                 down ? "DOWN" : "UP", uuid.c_str(), x, y,
+                 cfg.phone_width, cfg.phone_height);
+        }
+        TouchContact c;
+        c.slot = 0;
+        c.x = static_cast<float>(x);
+        c.y = static_cast<float>(y);
+        c.down = down;
+        maybe_inject_touch(c);
+    }
+
+    void process_event_channel_json(const std::string& ej) {
+        size_t pos = 0;
+        while ((pos = ej.find("\"hidReport\"", pos)) != std::string::npos) {
+            size_t lb = ej.find('[', pos);
+            if (lb == std::string::npos) break;
+            size_t rb = ej.find(']', lb);
+            if (rb == std::string::npos) break;
+            size_t ob = ej.rfind('{', pos);
+            size_t oe = ej.find('}', rb);
+            if (ob == std::string::npos || oe == std::string::npos || oe < ob) {
+                pos = rb + 1;
+                continue;
             }
+            std::string obj = ej.substr(ob, oe - ob + 1);
+            if (obj.find("\"hidSendReport\"") != std::string::npos) {
+                std::vector<uint8_t> report;
+                size_t i = lb + 1;
+                while (i < rb) {
+                    while (i < rb && (ej[i] == ' ' || ej[i] == ',' ||
+                                      ej[i] == '\t')) {
+                        ++i;
+                    }
+                    if (i >= rb) break;
+                    int val = 0;
+                    bool any = false;
+                    while (i < rb && ej[i] >= '0' && ej[i] <= '9') {
+                        val = val * 10 + (ej[i] - '0');
+                        any = true;
+                        ++i;
+                    }
+                    if (any) {
+                        report.push_back(static_cast<uint8_t>(val & 0xFF));
+                    } else {
+                        ++i;
+                    }
+                }
+                std::string uuid = json_opt_string(obj, "uuid");
+                handle_hid_send_report(report, uuid);
+            }
+            pos = rb + 1;
         }
     }
 
@@ -4664,10 +4862,13 @@ struct AirPlayCarPlaySession::Impl {
         if (!running.load()) return;
         int ignored = system("input keyevent 224 >/dev/null 2>&1");
         (void)ignored;
-        FILE* p = popen(
-            "screenrecord --output-format=h264 --time-limit 0 "
-            "--size 1280x720 --bit-rate 6000000 - 2>/dev/null",
-            "r");
+        char screenrecord_cmd[256];
+        std::snprintf(screenrecord_cmd, sizeof(screenrecord_cmd),
+                      "screenrecord --output-format=h264 --time-limit 0 "
+                      "--size %ux%u --bit-rate 6000000 - 2>/dev/null",
+                      static_cast<unsigned>(cfg.screen_width),
+                      static_cast<unsigned>(cfg.screen_height));
+        FILE* p = popen(screenrecord_cmd, "r");
         if (p == nullptr) {
             hw_failed.store(true);
             logf("hardware screenrecord popen failed -> using fallback video");
@@ -4970,7 +5171,8 @@ int create_udp_socket_fd(uint16_t req_port, uint16_t& out_port) {
 bool AirPlayCarPlaySession::Impl::start() {
     if (running.exchange(true)) return true;
     mkdir(cfg.state_dir.c_str(), 0775);
-    last_down.assign(16, false);
+    inject_slots.assign(16, TouchInjectSlot());
+    last_hid_touch_down = false;
 
     auto& native = cardeck_airplay_native();
     std::string libpath = cfg.library_path.empty()
