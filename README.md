@@ -39,7 +39,8 @@
 
 当前未实现 / 后续项：
 
-- 无线连接（Wi-Fi / 无线 CarPlay）：APK 内已留入口，目前是占位页面
+- 无线连接第一阶段：蓝牙 RFCOMM iAP2 监听 / 连接、0x5703 热点凭据与 0x4301 AirPlay 端点解析；
+  AirPlay over Wi‑Fi 视频/音频/触控通道下一阶段接入
 - 不同车机 / 不同 ColorOS 版本的兼容性适配
 - 更多第三方车机 App 的弹窗和全屏行为适配
 
@@ -106,7 +107,7 @@ carplay_app/                    统一 APK 源码与构建
     CarPlayService.java         前台服务、Root 授权、资产释放、会话状态
     AssetInstaller.java         APK assets → /data/local/tmp/carplay
     Shell.java                  /system/bin/su -c 执行器
-    WirelessActivity.java       无线连接预留入口
+    WirelessActivity.java       无线连接：蓝牙 RFCOMM iAP2 发现、热点与端点解析
     LogActivity.java / LogReader.java
     AuroraBackgroundView.java   极光动态背景
     GlassPanel.java             玻璃卡片
@@ -240,8 +241,9 @@ adb shell su -c 'chmod 755 /data/local/tmp/carplay/*.sh /data/local/tmp/carplay/
 
 ## 6. 已知事项
 
-- **无线连接**：同一 APK 已保留“无线连接 · 预留”入口，当前只显示占位说明；后续接入
-  Wi-Fi 发现、无线 AirPlay、音频与触控通道。
+- **无线连接**：当前已完成蓝牙 RFCOMM iAP2 发现与 0x5703/0x4301 参数解析（`WirelessActivity`），
+  支持启动 iPhone 角色 iAP2 服务等待 WinPlay/测试台回连，或点击已配对车机发起连接；
+  AirPlay over Wi‑Fi 的视频、音频、触控和 mDNS ctrl 会话仍在接入中。
 - **高德首次协议页**：打开高德时临时 `force-stop com.oplus.ocar` 移除 Car+ 底栏遮挡；
   高德退出后 helper 会自动重启 OCar 桌面。协议确认一次后可正常使用。
 - **返回车机**：点应用页“返回车机”卡片会向 daemon 发送 `SIGTERM` 结束 AirPlay 会话并恢复 USB；

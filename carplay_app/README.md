@@ -1,9 +1,5 @@
 # CarPlay 直连 APK（com.n.ocarhost）
 
-<p align="center">
-  <img src="../docs/showcase.jpg" width="360" alt="CarPlay 直连展示">
-</p>
-
 一个 APK 集成：控制界面、Root 会话服务、USB gadget 启动/恢复、AirPlay daemon、OCar 虚拟车机屏 helper、悬浮返回按钮、音频采集、分辨率保护和日志。
 
 ## 使用
@@ -13,7 +9,7 @@
    “超级用户”里给 **CarPlay 直连（com.n.ocarhost）** 打开权限；也可以直接点
    “开始连接车机”触发授权后允许。
 3. 打开 App 并完成 Root 授权后会自动开始连接；也可以手动点 **开始连接车机** 或状态球。
-   手动断开后不会自动重连，可再次点 **开始连接车机**；重新打开 App 会再次自动连接。
+   手动断开后会记住暂停自动连接：重新打开 App 不会自动连接，点 **开始连接车机** 可手动重连并恢复自动连接。
 4. 连接过程中：
    - 车机显示 Car+（OCar）桌面；
    - 声音走 AirPlay 到车机；
@@ -35,7 +31,7 @@
 - “返回车机”卡片结束 AirPlay 会话并恢复手机 USB
 - 左上角悬浮返回按钮（第三方应用返回 / 高德退出 / OCar 页面 BACK）
 - 日志查看器
-- **无线连接入口（预留，当前为占位页面）**
+- **无线连接第一阶段**：蓝牙 RFCOMM iAP2 发现（iPhone 角色监听 / 已配对车机连接）、0x5703 热点凭据与 0x4301 AirPlay 端点解析；AirPlay over Wi‑Fi 下一阶段接入
 - **Liquid Glass 风格界面**：极光渐变背景、半透明玻璃卡片与高光边、可交互的胶囊按钮、圆形状态球、悬浮玻璃底部栏（连接/日志/无线）
 - **交互反馈**：按钮按压回弹缩放、触点高光、玻璃底栏按压反馈、状态球旋转渐变环、日志实时刷新
 - **应用图标**：极光玻璃圆球 + 白色车头 + 玻璃高光，支持自适应图标与单色主题图标
@@ -75,7 +71,7 @@ powershell -ExecutionPolicy Bypass -File .\build_app.ps1
 - `src/com/n/ocarhost/MainActivity.java`：主界面
 - `CarPlayService.java`：前台服务、Root 命令、资产释放、状态通知
 - `AssetInstaller.java`：把 APK assets 拷贝到 `/data/local/tmp/carplay`
-- `WirelessActivity.java`：无线连接预留入口
+- `WirelessActivity.java` / `WirelessController.java` / `WirelessIap2Session.java`：蓝牙 RFCOMM iAP2 无线链路与端点解析
 - `LogActivity.java` / `LogReader.java`：日志查看
 - `Shell.java`：`/system/bin/su -c` 执行器
 - `scripts/apk_session.sh`：root 会话守护脚本，管理
@@ -88,4 +84,4 @@ powershell -ExecutionPolicy Bypass -File .\build_app.ps1
 - `ocarhost.dex` 作为 asset 保留，是为了 daemon 仍通过
   `CLASSPATH=/data/local/tmp/carplay/ocarhost.dex app_process ...` 启动 helper；
   主 APK 自身也包含同一套 helper 类和 OverlayService。
-- 无线连接目前只预留界面入口，后续在同一 APK 中加入 Wi-Fi 发现、无线 AirPlay 会话。
+- 无线连接目前完成蓝牙 RFCOMM iAP2 发现与参数解析；AirPlay over Wi‑Fi 视频/音频/触控仍在接入。

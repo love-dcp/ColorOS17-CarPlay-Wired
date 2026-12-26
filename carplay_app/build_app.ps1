@@ -51,7 +51,7 @@ if (Test-Path (Join-Path $app 'res')) {
 if ($LASTEXITCODE -ne 0) { throw "aapt2 link failed" }
 Copy-Item app-unsigned.apk app-withdex.apk -Force
 Copy-Item dexout\classes.dex (Join-Path $app 'app-classes.dex') -Force
-python -c "import zipfile; z=zipfile.ZipFile('app-withdex.apk','a',zipfile.ZIP_DEFLATED); z.write('dexout/classes.dex','classes.dex'); z.close()"
+python -c "import zipfile; z=zipfile.ZipFile('app-withdex.apk','a',zipfile.ZIP_DEFLATED); z.write('dexout/classes.dex','classes.dex'); z.write(r'..\libcardeck_protocol.so','lib/arm64-v8a/libcardeck_protocol.so'); z.close()"
 & (Join-Path $bt 'zipalign.exe') -f 4 app-withdex.apk app-aligned.apk | Out-Null
 $ErrorActionPreference = 'Continue'
 & (Join-Path $bt 'apksigner.bat') sign --ks "$env:USERPROFILE\.android\debug.keystore" `

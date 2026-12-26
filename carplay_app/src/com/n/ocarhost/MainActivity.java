@@ -99,7 +99,7 @@ public class MainActivity extends Activity {
         tlp.topMargin = dp(4);
         content.addView(title, tlp);
 
-        TextView sub = text("OPPO × iPhone · USB · AirPlay", 13f, 0x99FFFFFF, false);
+        TextView sub = text("OPPO × iPhone · USB / 无线", 13f, 0x99FFFFFF, false);
         LinearLayout.LayoutParams slp = lp(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         slp.topMargin = dp(3);
@@ -166,7 +166,7 @@ public class MainActivity extends Activity {
         rlp.topMargin = dp(12);
         content.addView(row, rlp);
 
-        LiquidButton wireless = secondary("无线预留", LiquidIcons.WIFI, 0xFF00C6FF);
+        LiquidButton wireless = secondary("无线连接", LiquidIcons.WIFI, 0xFF00C6FF);
         wireless.setOnClickListener(v -> startActivity(new Intent(this, WirelessActivity.class)));
         row.addView(wireless, secondaryLp(true));
 
