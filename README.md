@@ -35,6 +35,7 @@
 - 应用内返回：虚拟车机屏左上角悬浮玻璃“←”按钮
 - “返回车机”：结束 AirPlay 会话并恢复手机 USB
 - 手机分辨率保护：运行中持续兜底，helper 退出后由独立 root 守护恢复 `1080×2376 / 480dpi`
+- 拔掉 USB 自动断开：检测 `ACTION_POWER_DISCONNECTED` 与 `USB_STATE` 丢失，自动停止会话并恢复 USB / 分辨率
 - 统一 APK：界面、Root 服务、daemon、helper、OverlayService、脚本、图标全部打包为一个 APK
 
 当前未实现 / 后续项：
@@ -251,5 +252,7 @@ adb shell su -c 'chmod 755 /data/local/tmp/carplay/*.sh /data/local/tmp/carplay/
 - **OCar 首页分页**：Car+ 多应用页面滑动仍沿用 OCar 自身分页逻辑，回主页面以 OCar 的 Home 按钮为准。
 - **分辨率保护**：APK / helper 会保存并恢复 `oplus_customize_screen_resolution_adjust` 与 `wm density`；
   `restore_oppo_usb.sh` 已移除 `wm size reset` / `wm density reset`，避免清理时覆盖 480dpi。
+- **USB 拔出自动断开**：CarPlayService 监听电源断开广播，并在运行中 USB 连接持续丢失时兜底执行自动停止；
+  自动停止不会写入“手动断开暂停自动连接”标记，恢复后重新打开 App 仍可自动连接。
 - `libcardeck_protocol.so`、日志、抓包、签名私钥、第三方二进制不提交到仓库。
 - 早期 USB Host 模式代码（`usb_host_iap2.cpp` / `iap2_protocol.cpp`）仅作为遗留参考保留。

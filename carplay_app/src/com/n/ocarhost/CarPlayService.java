@@ -5,7 +5,11 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.hardware.usb.UsbManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -25,6 +29,9 @@ public class CarPlayService extends Service {
     private static final String STATE_FILE = DIR + "/apk_session.state";
     private static final String STOP_FILE = DIR + "/apk_stop_request";
     private static final String ERR_FILE = DIR + "/apk_error.txt";
+    private static final String PAUSE_AUTO_FILE = DIR + "/auto_connect_paused";
+    private static final String ACTION_USB_STATE = "android.hardware.usb.action.USB_STATE";
+    private static final String EXTRA_USB_CONNECTED = "connected";
 
     private static volatile String lastError = "";
     private static volatile String uiState = "idle";
@@ -34,6 +41,47 @@ public class CarPlayService extends Service {
     private boolean stopping = false;
     private long startAt = 0;
     private int lastPollState = -1;
+    private boolean usbConnected = false;
+    private boolean usbSeenRunning = false;
+    private long usbDisconnectedAt = 0;
+    private boolean usbReceiverRegistered = false;
+
+    private final Runnable autoStopRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (requested && !stopping) {
+                beginAutoStop("USB 已拔出，自动断开连接");
+            }
+        }
+    };
+
+    private final BroadcastReceiver usbReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null) return;
+            String action = intent.getAction();
+            if (Intent.ACTION_POWER_DISCONNECTED.equals(action)) {
+                // VBUS removed: physical cable unplug. Keep a short debounce.
+                handler.removeCallbacks(autoStopRunnable);
+                handler.postDelayed(autoStopRunnable, 1200);
+            } else if (Intent.ACTION_POWER_CONNECTED.equals(action)) {
+                handler.removeCallbacks(autoStopRunnable);
+            } else if (ACTION_USB_STATE.equals(action)) {
+                boolean conn = intent.getBooleanExtra(EXTRA_USB_CONNECTED, false);
+                usbConnected = conn;
+                if (conn) {
+                    usbDisconnectedAt = 0;
+                    handler.removeCallbacks(autoStopRunnable);
+                } else if (usbSeenRunning) {
+                    if (usbDisconnectedAt == 0) usbDisconnectedAt = System.currentTimeMillis();
+                }
+            }
+        }
+    };
+
+    private static boolean isRunningState(String st) {
+        return "running".equals(st);
+    }
 
     private final Runnable poller = new Runnable() {
         @Override
@@ -46,6 +94,25 @@ public class CarPlayService extends Service {
             if (!st.equals(uiState)) {
                 uiState = st;
                 updateNotification(st);
+            }
+            // Physical unplug fallback: only after we saw USB connected while
+            // AirPlay was actually running.  This avoids stopping during the
+            // gadget re-enumeration / role-switch phase at session start.
+            if (isRunningState(st)) {
+                if (usbConnected) {
+                    usbSeenRunning = true;
+                    usbDisconnectedAt = 0;
+                } else if (usbSeenRunning) {
+                    if (usbDisconnectedAt == 0) usbDisconnectedAt = System.currentTimeMillis();
+                    if (System.currentTimeMillis() - usbDisconnectedAt > 8000) {
+                        handler.removeCallbacks(autoStopRunnable);
+                        beginAutoStop("USB 连接丢失，自动断开连接");
+                        return;
+                    }
+                }
+            } else {
+                usbSeenRunning = false;
+                usbDisconnectedAt = 0;
             }
             if (st.equals("idle") && requested && !stopping && !preparing) {
                 long elapsed = System.currentTimeMillis() - startAt;
@@ -122,6 +189,26 @@ public class CarPlayService extends Service {
     public void onCreate() {
         super.onCreate();
         createChannel();
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(ACTION_USB_STATE);
+        filter.addAction(Intent.ACTION_POWER_DISCONNECTED);
+        filter.addAction(Intent.ACTION_POWER_CONNECTED);
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(usbReceiver, filter, Context.RECEIVER_EXPORTED);
+            } else {
+                registerReceiver(usbReceiver, filter);
+            }
+            usbReceiverRegistered = true;
+        } catch (Throwable ignored) {
+            usbReceiverRegistered = false;
+        }
+        try {
+            Intent sticky = registerReceiver(null, new IntentFilter(ACTION_USB_STATE));
+            usbConnected = sticky != null
+                    && sticky.getBooleanExtra(EXTRA_USB_CONNECTED, false);
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
@@ -177,7 +264,8 @@ public class CarPlayService extends Service {
                     preparing = false;
                     return;
                 }
-                Shell.root("rm -f " + STOP_FILE + " " + ERR_FILE
+                Shell.root("rm -f " + STOP_FILE + " " + ERR_FILE + " "
+                        + PAUSE_AUTO_FILE
                         + "; printf starting > " + STATE_FILE);
                 String cmd = "nohup sh " + DIR + "/apk_session.sh > "
                         + DIR + "/apk_session.out 2>&1 &";
@@ -201,12 +289,30 @@ public class CarPlayService extends Service {
     private void beginStop() {
         stopping = true;
         requested = true;
+        handler.removeCallbacks(autoStopRunnable);
         handler.removeCallbacks(poller);
         handler.post(poller);
         new Thread(new Runnable() {
             @Override
             public void run() {
-                Shell.root("touch " + STOP_FILE, 8000);
+                Shell.root("touch " + PAUSE_AUTO_FILE + " " + STOP_FILE, 8000);
+            }
+        }).start();
+    }
+
+    /** USB unplug / lost connection: stop and restore without pausing auto-connect. */
+    private void beginAutoStop(String reason) {
+        if (stopping) return;
+        stopping = true;
+        requested = true;
+        lastError = reason;
+        handler.removeCallbacks(poller);
+        handler.post(poller);
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                Shell.root("touch " + STOP_FILE + "; echo " + reason
+                        + " >> " + DIR + "/ocarhost.log", 8000);
             }
         }).start();
     }
@@ -300,7 +406,15 @@ public class CarPlayService extends Service {
 
     @Override
     public void onDestroy() {
+        handler.removeCallbacks(autoStopRunnable);
         handler.removeCallbacks(poller);
+        if (usbReceiverRegistered) {
+            try {
+                unregisterReceiver(usbReceiver);
+            } catch (Throwable ignored) {
+            }
+            usbReceiverRegistered = false;
+        }
         super.onDestroy();
     }
 
