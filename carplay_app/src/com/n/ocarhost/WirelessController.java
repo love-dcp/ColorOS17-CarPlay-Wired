@@ -186,13 +186,14 @@ public final class WirelessController {
                     listener.onLog("蓝牙 RFCOMM 已连接 " + item.address);
                     startSession(sock);
                 } catch (Throwable t) {
-                    listener.onLog("蓝牙连接失败: " + t);
                     try {
                         if (sock != null) sock.close();
                     } catch (Throwable ignored) {
                     }
                     clientSocket = null;
                     listener.onState("idle");
+                    listener.onLog("蓝牙连接失败: " + t
+                            + "（车机配件走此路径；WinPlay/PC 请改用“启动蓝牙等待”，让 WinPlay 连接本机）");
                 }
             }
         }, "wireless-iap2-connect");

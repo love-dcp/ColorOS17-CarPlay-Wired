@@ -38,6 +38,7 @@ public class WirelessActivity extends Activity implements WirelessController.Lis
     private TextView logView;
     private LinearLayout deviceList;
     private LiquidButton startButton;
+    private volatile String lastError = null;
 
     private int dp(float v) {
         return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
@@ -56,6 +57,7 @@ public class WirelessActivity extends Activity implements WirelessController.Lis
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         controller = new WirelessController(this, this);
         setContentView(buildUi());
         requestBtPermissionsIfNeeded();
@@ -180,7 +182,7 @@ public class WirelessActivity extends Activity implements WirelessController.Lis
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         dlp.topMargin = dp(14);
         devPanel.addView(text("已配对设备（点击连接车机）", 14f, 0xF0FFFFFF, true));
-        TextView devHint = text("无线车机：先系统蓝牙配对，再点设备；WinPlay/测试台：用“启动蓝牙等待”让对方回连。",
+        TextView devHint = text("车机：先系统蓝牙配对，再点设备（走 …caff）。WinPlay/PC：点上方“启动蓝牙等待”，在 WinPlay 里选择这台 OPPO（走 …cafe）；Windows 若连着通话/媒体音频，先在系统蓝牙里关闭音频连接。",
                 12f, 0x99FFFFFF, false);
         devHint.setPadding(0, dp(5), 0, dp(6));
         devPanel.addView(devHint);
@@ -282,6 +284,7 @@ public class WirelessActivity extends Activity implements WirelessController.Lis
     }
 
     private void startWireless() {
+        lastError = null;
         if (!WirelessController.hasPermission(this)) {
             requestBtPermissionsIfNeeded();
             return;
@@ -334,7 +337,9 @@ public class WirelessActivity extends Activity implements WirelessController.Lis
             b.setTextSizeSp(12f);
             b.setOnClickListener(v -> {
                 handler.post(() -> {
-                    endpointView.setText("正在连接 " + item.name + " …");
+                    lastError = null;
+                    endpointView.setText("正在连接 " + item.name
+                            + "（若这是电脑/WinPlay，请改点上方“启动蓝牙等待”）");
                     controller.connect(item);
                 });
             });
@@ -348,12 +353,30 @@ public class WirelessActivity extends Activity implements WirelessController.Lis
     @Override
     public void onLog(final String line) {
         handler.post(() -> {
+            if (line.contains("失败") || line.contains("缺少") || line.contains("未开启")) {
+                lastError = line;
+            }
+            appendWirelessLog(line);
             if (logBuffer.length() > 12000) {
                 logBuffer.delete(0, logBuffer.length() - 8000);
             }
             logBuffer.append(line).append('\n');
             logView.setText(logBuffer.toString());
         });
+    }
+
+    private void appendWirelessLog(String line) {
+        try {
+            java.io.File f = new java.io.File(getFilesDir(), "wireless.log");
+            java.io.FileOutputStream fos = new java.io.FileOutputStream(f, true);
+            try {
+                fos.write((System.currentTimeMillis() + " " + line + "\n")
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            } finally {
+                fos.close();
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
@@ -371,8 +394,13 @@ public class WirelessActivity extends Activity implements WirelessController.Lis
                 stateView.setText("正在连接蓝牙");
                 detailView.setText("RFCOMM 建链中…");
             } else if ("idle".equals(state)) {
-                stateView.setText("无线链路未启动");
-                detailView.setText("蓝牙 iAP2 发现阶段：等待启动");
+                if (lastError != null) {
+                    stateView.setText("连接失败");
+                    detailView.setText(lastError);
+                } else {
+                    stateView.setText("无线链路未启动");
+                    detailView.setText("蓝牙 iAP2 发现阶段：等待启动");
+                }
                 startButton.setLabel("启动蓝牙等待");
             }
         });
