@@ -3150,6 +3150,7 @@ struct AirPlayCarPlaySession::Impl {
         bool control_setup_received = false;
         int64_t control_setup_at_ms = 0;
         bool stream_modes_asserted = false;
+        bool carplay_ui_started = false;
 
         auto drain = [&]() -> bool {
             for (;;) {
@@ -3320,6 +3321,35 @@ struct AirPlayCarPlaySession::Impl {
                 pump_event_outbound();
                 logf("airplay: modesChanged sent (control channel, screen "
                      "ownership declared)");
+            }
+            // Switch the capture source from the regular phone screen to the
+            // OPPO Car+ desktop (OCarLauncherImprovedActivity).  That activity
+            // only renders when OCar's RunningMode is CAST, so enter Cast mode
+            // first through OCar's exported OCarEntryProvider, then launch the
+            // launcher on display 0.  Make the display exactly 1280x720
+            // landscape so screenrecord --size 1280x720 produces a full-bleed
+            // 16:9 Car+ frame.
+            {
+                int rc = system(
+                    "am force-stop com.n.carplayui >/dev/null 2>&1; "
+                    "am force-stop com.oplus.ocar >/dev/null 2>&1; "
+                    "wm size 720x1280 >/dev/null 2>&1; "
+                    "settings put system accelerometer_rotation 0 "
+                    ">/dev/null 2>&1; "
+                    "settings put system user_rotation 1 >/dev/null 2>&1; "
+                    "sleep 0.5; "
+                    "content call --uri "
+                    "content://com.oplus.ocar.OCarEntryProvider "
+                    "--method startOCarLauncher "
+                    "--extra android.activity.launchDisplayId:i:0 "
+                    ">/dev/null 2>&1; "
+                    "sleep 2; "
+                    "am start -n "
+                    "com.oplus.ocar/.launcher.OCarLauncherImprovedActivity "
+                    ">/dev/null 2>&1");
+                carplay_ui_started = true;
+                logf("airplay: OCar Car+ launcher launched (rc=%d, RunningMode="
+                     "CAST, wm size 720x1280 landscape)", rc);
             }
             request_screen_stream();
         };
@@ -3598,6 +3628,19 @@ struct AirPlayCarPlaySession::Impl {
         if (event_fd >= 0) {
             close(event_fd);
             event_fd = -1;
+        }
+        if (carplay_ui_started) {
+            (void)system(
+                "am force-stop com.oplus.ocar >/dev/null 2>&1; "
+                "am force-stop com.n.carplayui >/dev/null 2>&1; "
+                "wm size reset >/dev/null 2>&1; "
+                "settings put system accelerometer_rotation 1 >/dev/null "
+                "2>&1; "
+                "settings put system user_rotation 0 >/dev/null 2>&1; "
+                "input keyevent KEYCODE_WAKEUP >/dev/null 2>&1; "
+                "input keyevent KEYCODE_HOME >/dev/null 2>&1");
+            logf("airplay: restored display (OCar Car+ stopped, wm size "
+                 "reset, HOME)");
         }
         if (running.load()) {
             std::string tev;

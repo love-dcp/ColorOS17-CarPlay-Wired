@@ -307,5 +307,14 @@ fi
     fi
 ) >/dev/null 2>&1 &
 
+# Restore display/UI overrides used while streaming the Car+ / CarPlay UI.
+am force-stop com.oplus.ocar >/dev/null 2>&1 || true
+am force-stop com.n.carplayui >/dev/null 2>&1 || true
+wm size reset >/dev/null 2>&1 || true
+settings put system accelerometer_rotation 1 >/dev/null 2>&1 || true
+settings put system user_rotation 0 >/dev/null 2>&1 || true
+input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
+input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
+
 log "restore complete"
 exit 0
