@@ -275,11 +275,24 @@ public class MainActivity extends Activity {
 
     private void openKernelSu() {
         Intent i = getPackageManager().getLaunchIntentForPackage("me.weishu.kernelsu");
-        if (i == null) {
-            Toast.makeText(this, "未找到 KernelSU 管理器", Toast.LENGTH_SHORT).show();
-        } else {
+        if (i != null) {
             startActivity(i);
+            return;
         }
+        // Android 11+ package visibility can hide the manager from a plain query.
+        // Fall back to an explicit root launch of KernelSU's launcher activity.
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                Shell.Result r = Shell.root(
+                        "am start -n me.weishu.kernelsu/.ui.MainActivity", 10000);
+                if (r.code != 0) {
+                    Shell.root("monkey -p me.weishu.kernelsu "
+                            + "-c android.intent.category.LAUNCHER 1", 10000);
+                }
+            }
+        }).start();
+        Toast.makeText(this, "正在打开 KernelSU", Toast.LENGTH_SHORT).show();
     }
 
     @SuppressWarnings("deprecation")
@@ -327,9 +340,14 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    /** Auto-start once per Activity launch; manual disconnect stays manual until reopen. */
+    /** Auto-start on launch unless the previous session was manually disconnected. */
     private void maybeAutoConnect() {
         if (autoConnectAttempted || !rootOk) return;
+        if (new java.io.File(DIR, "auto_connect_paused").exists()) {
+            autoConnectAttempted = true;
+            refreshUi();
+            return;
+        }
         autoConnectAttempted = true;
         String st = CarPlayService.readState();
         if (!st.equals("idle")) {
@@ -358,7 +376,11 @@ public class MainActivity extends Activity {
             detail = "释放 USB 并恢复手机状态…";
         } else {
             stateText = "未连接";
-            detail = "打开 App 自动连接 · 也可手动点击";
+            boolean paused = new java.io.File(DIR,
+                    "auto_connect_paused").exists();
+            detail = paused
+                    ? "自动连接已暂停（上次手动断开）· 点击开始连接"
+                    : "打开 App 自动连接 · 也可手动点击";
         }
         String err = CarPlayService.getLastError();
         if (err != null && !err.isEmpty() && st.equals("idle")) {

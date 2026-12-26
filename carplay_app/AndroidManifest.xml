@@ -11,6 +11,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <queries>
+        <package android:name="me.weishu.kernelsu" />
+    </queries>
+
     <application
         android:label="CarPlay 直连"
         android:icon="@mipmap/ic_launcher"
