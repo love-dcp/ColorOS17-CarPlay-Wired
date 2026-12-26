@@ -32,11 +32,14 @@ cleanup() {
     pkill -TERM -f com.n.ocarhost.OcarCastHost 2>/dev/null
     pkill -TERM -f com.n.ocarhost.AudioCaptureHost 2>/dev/null
     am force-stop com.oplus.ocar 2>/dev/null
-    sh "$CARPLAY_DIR/restore_phone_resolution.sh" 2>/dev/null
     pkill -TERM -f carplay_usb_daemon 2>/dev/null
     if [ -f "$CARPLAY_DIR/restore_oppo_usb.sh" ]; then
         sh "$CARPLAY_DIR/restore_oppo_usb.sh" >> "$LOG_FILE" 2>&1
     fi
+    sleep 1
+    sh "$CARPLAY_DIR/restore_phone_resolution.sh" 2>/dev/null
+    sleep 1
+    sh "$CARPLAY_DIR/restore_phone_resolution.sh" 2>/dev/null
     rm -f "$STOP_FILE" "$CARPLAY_DIR/daemon.pid" "$PID_FILE"
     set_state idle
     log "cleanup done"

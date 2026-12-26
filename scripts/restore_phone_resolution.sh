@@ -10,4 +10,9 @@ case "$B" in ''|*[!0-9]*) B=$A;; esac
 case "$D" in ''|*[!0-9]*) D=480;; esac
 settings put secure oplus_customize_screen_resolution_adjust $A
 settings put system oplus_customize_screen_resolution_adjust $B
+# ColorOS applies the display-mode switch asynchronously; reapplying density
+# after the switch avoids it being wiped back to the physical 640dpi value.
+sleep 1
+wm density $D
+sleep 1
 wm density $D
