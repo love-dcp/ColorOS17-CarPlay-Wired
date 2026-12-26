@@ -4778,28 +4778,40 @@ struct AirPlayCarPlaySession::Impl {
                 // on that card, if the cast display is still showing the
                 // launcher, start the car map activity explicitly on the cast
                 // display; Android delivers it to the existing map instance.
-                if (tap_x >= 604 * (cfg.canvas_width > 1.0f ? cfg.canvas_width / 1024.0f : 1.0f) &&
-                    tap_x <= 788 * (cfg.canvas_width > 1.0f ? cfg.canvas_width / 1024.0f : 1.0f) &&
-                    tap_y >= 265 * (cfg.canvas_height > 1.0f ? cfg.canvas_height / 600.0f : 1.0f) &&
-                    tap_y <= 446 * (cfg.canvas_height > 1.0f ? cfg.canvas_height / 600.0f : 1.0f) &&
-                    inject_display_id > 0) {
+                // OCar routes the 高德地图 card / desktop icon to its hidden
+                // car-map display. After any tap, if the cast display is still
+                // on the OCar launcher and the map card was hit OR Amap became
+                // a resumed activity on another display, bring UcarMapActivity
+                // onto the cast display. Covers card + desktop app-grid icon.
+                const float amap_sx =
+                    cfg.canvas_width > 1.0f ? cfg.canvas_width / 1024.0f : 1.0f;
+                const float amap_sy =
+                    cfg.canvas_height > 1.0f ? cfg.canvas_height / 600.0f : 1.0f;
+                const bool amap_card_hit =
+                    tap_x >= 604 * amap_sx && tap_x <= 788 * amap_sx &&
+                    tap_y >= 265 * amap_sy && tap_y <= 446 * amap_sy;
+                if (inject_display_id > 0) {
                     const int did = inject_display_id;
-                    std::thread([did]() {
-                        char mcmd[1024];
+                    const int card = amap_card_hit ? 1 : 0;
+                    std::thread([did, card]() {
+                        char mcmd[1536];
                         std::snprintf(
                             mcmd, sizeof(mcmd),
-                            "sleep 0.65; dumpsys activity activities | "
+                            "sleep 0.65; CAST=$(dumpsys activity activities | "
                             "grep -A10 'Display #%d ' | grep -m1 "
-                            "topResumedActivity | grep -q "
+                            "topResumedActivity); echo \"$CAST\" | grep -q "
                             "'com.oplus.ocar/.launcher."
-                            "OCarLauncherImprovedActivity' && sh -c "
-                            "'am start --display %d -n "
+                            "OCarLauncherImprovedActivity' || exit 0; "
+                            "if [ \"%d\" = \"1\" ] || dumpsys activity activities | "
+                            "grep 'topResumedActivity' | grep -q "
+                            "'com.autonavi.minimap'; then "
+                            "am start --display %d -n "
                             "com.autonavi.minimap/com.autonavi.map.activity."
                             "UcarMapActivity >/dev/null 2>&1; sleep 0.4; "
                             "am force-stop com.oplus.ocar >/dev/null 2>&1; "
                             "echo 1 > /data/local/tmp/carplay/"
-                            "ocar_stopped_for_amap'",
-                            did, did);
+                            "ocar_stopped_for_amap; fi",
+                            did, card, did);
                         (void)system(mcmd);
                     }).detach();
                 }
