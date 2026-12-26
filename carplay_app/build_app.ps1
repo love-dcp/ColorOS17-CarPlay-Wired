@@ -11,7 +11,7 @@ $javac = 'C:\Program Files\Java\jdk-25.0.3\bin\javac.exe'
 $jar = 'C:\Program Files\Java\jdk-25.0.3\bin\jar.exe'
 
 Set-Location $app
-Remove-Item classes,dexout,assets,ui.jar,app-unsigned.apk,app-withdex.apk,app-aligned.apk,CarPlay-APP.apk,app.apk -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item classes,dexout,assets,ui.jar,app-unsigned.apk,app-withdex.apk,app-aligned.apk,CarPlay-APP.apk,app.apk,res-compiled.zip -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory classes,dexout,assets | Out-Null
 
 # --- Bundle daemon + runtime files as APK assets ---------------------------
@@ -38,10 +38,16 @@ if ($javacRc -ne 0) {
 & $jar cf ui.jar -C classes .
 & (Join-Path $bt 'd8.bat') --lib $androidJar --min-api 29 --output dexout ui.jar | Out-Null
 
-# --- Link manifest/assets, add classes.dex, align and sign ----------------
+# --- Link manifest/assets/resources, add classes.dex, align and sign ------
+$resArgs = @()
+if (Test-Path (Join-Path $app 'res')) {
+    & (Join-Path $bt 'aapt2.exe') compile --dir (Join-Path $app 'res') -o (Join-Path $app 'res-compiled.zip')
+    if ($LASTEXITCODE -ne 0) { throw "aapt2 compile resources failed" }
+    $resArgs += @('-R', (Join-Path $app 'res-compiled.zip'))
+}
 & (Join-Path $bt 'aapt2.exe') link -o app-unsigned.apk -I $androidJar `
     --manifest (Join-Path $app 'AndroidManifest.xml') `
-    --min-sdk-version 29 --target-sdk-version 35 -A assets
+    --min-sdk-version 29 --target-sdk-version 35 -A assets @resArgs
 if ($LASTEXITCODE -ne 0) { throw "aapt2 link failed" }
 Copy-Item app-unsigned.apk app-withdex.apk -Force
 Copy-Item dexout\classes.dex (Join-Path $app 'app-classes.dex') -Force

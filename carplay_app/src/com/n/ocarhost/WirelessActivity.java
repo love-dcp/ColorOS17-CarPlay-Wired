@@ -1,89 +1,148 @@
 package com.n.ocarhost;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.graphics.Color;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.ViewGroup;
-import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-/** Reserved entry for the future wireless CarPlay transport. */
+/** Reserved liquid-glass entry for the future wireless transport. */
 public class WirelessActivity extends Activity {
-    private int dp(int v) {
+    private int dp(float v) {
         return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
     }
 
-    private TextView text(String s, int sp, int color, boolean bold) {
+    private TextView text(String s, float sp, int color, boolean medium) {
         TextView v = new TextView(this);
         v.setText(s);
         v.setTextSize(sp);
         v.setTextColor(color);
-        if (bold) v.setTypeface(Typeface.DEFAULT_BOLD);
-        v.setLineSpacing(dp(4), 1f);
+        if (medium) v.setTypeface(LiquidButton.TypefaceHelper.medium());
+        v.setLineSpacing(dp(3), 1f);
         return v;
     }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.rgb(4, 7, 14));
+        root.addView(new AuroraBackgroundView(this), new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(Color.rgb(11, 15, 22));
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(20), dp(24), dp(20), dp(24));
-        scroll.addView(root);
-        root.addView(text("无线连接", 26, Color.WHITE, true));
-        TextView sub = text("预留入口 · 后续版本接入 Wi-Fi / 无线 CarPlay 通道",
-                14, Color.rgb(143, 153, 168), false);
-        sub.setPadding(0, dp(8), 0, dp(20));
-        root.addView(sub);
+        scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(20), dp(26), dp(20), dp(132));
 
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(18), dp(18), dp(18), dp(18));
-        GradientDrawable g = new GradientDrawable();
-        g.setShape(GradientDrawable.RECTANGLE);
-        g.setCornerRadius(dp(18));
-        g.setColor(Color.rgb(22, 28, 38));
-        card.setBackground(g);
-        card.addView(text("当前版本：仅 USB 有线直连", 17, Color.WHITE, true));
-        TextView body = text("无线入口已经预留，后续会在同一 APK 内加入：\n"
-                + "• 手机热点/Wi-Fi Direct 发现车机\n"
-                + "• 无线 AirPlay 会话与触控/音频通道\n"
-                + "• 与有线模式共用状态、分辨率保护和悬浮返回按钮\n\n"
-                + "目前点击下方按钮不会发起连接。", 14, Color.rgb(170, 181, 198), false);
-        body.setPadding(0, dp(10), 0, dp(14));
-        card.addView(body);
-        Button placeholder = new Button(this);
-        placeholder.setText("无线连接 · 开发中");
-        placeholder.setAllCaps(false);
-        placeholder.setTextColor(Color.rgb(120, 130, 145));
-        placeholder.setEnabled(false);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setShape(GradientDrawable.RECTANGLE);
-        bg.setCornerRadius(dp(12));
-        bg.setColor(Color.rgb(38, 45, 58));
-        placeholder.setBackground(bg);
-        card.addView(placeholder, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
-        root.addView(card, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        Button back = new Button(this);
-        back.setText("返回");
-        back.setAllCaps(false);
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        LiquidButton back = new LiquidButton(this);
+        back.setGlassStyle(0xFFFFFFFF);
+        back.setIconKind(LiquidIcons.BACK);
+        back.setLabel("");
         back.setOnClickListener(v -> finish());
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
-        blp.topMargin = dp(18);
-        root.addView(back, blp);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(52), dp(46));
+        blp.rightMargin = dp(12);
+        header.addView(back, blp);
+        LinearLayout titles = new LinearLayout(this);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        titles.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView title = text("无线连接", 25f, 0xF5FFFFFF, true);
+        titles.addView(title);
+        TextView tiny = text("L I Q U I D   L I N K   ·   R E S E R V E D", 9.5f,
+                0x88FFFFFF, false);
+        tiny.setLetterSpacing(0.12f);
+        titles.addView(tiny);
+        header.addView(titles);
+        content.addView(header);
 
-        setContentView(scroll);
+        // Large tappable glass orb.
+        LiquidButton wirelessOrb = new LiquidButton(this);
+        wirelessOrb.setGlassStyle(0xFF00C6FF);
+        wirelessOrb.setIconKind(LiquidIcons.WIFI);
+        wirelessOrb.setLabel("无线通道 · 预留");
+        wirelessOrb.setTextSizeSp(13f);
+        wirelessOrb.setOnClickListener(v -> Toast.makeText(this,
+                "无线连接将在后续版本接入", Toast.LENGTH_SHORT).show());
+        LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(dp(176), dp(176));
+        olp.gravity = Gravity.CENTER_HORIZONTAL;
+        olp.topMargin = dp(18);
+        content.addView(wirelessOrb, olp);
+
+        TextView hint = text("Wi-Fi 发现 · 无线 AirPlay · 音频与触控通道", 13f,
+                0xA8FFFFFF, false);
+        hint.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hlp.topMargin = dp(8);
+        content.addView(hint, hlp);
+
+        GlassPanel plan = new GlassPanel(this);
+        plan.setPadding(dp(18), dp(16), dp(18), dp(14));
+        plan.setTintColor(0xFF00C6FF);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        plp.topMargin = dp(18);
+        plan.addView(text("后续接入", 15f, 0xF5FFFFFF, true));
+        String[] lines = new String[]{
+                "手机热点 / Wi-Fi Direct 自动发现车机",
+                "无线 AirPlay 会话与 H.264 视频通道",
+                "音频采集、触控与悬浮返回按钮",
+                "和有线模式共用分辨率保护与日志"
+        };
+        for (String line : lines) {
+            TextView row = text("  ·  " + line, 13f, 0xB8FFFFFF, false);
+            row.setPadding(0, dp(8), 0, 0);
+            plan.addView(row);
+        }
+        content.addView(plan, plp);
+
+        GlassPanel now = new GlassPanel(this);
+        now.setPadding(dp(18), dp(14), dp(18), dp(14));
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nlp.topMargin = dp(14);
+        now.addView(text("当前版本", 13f, 0xA8FFFFFF, true));
+        TextView cur = text("仅 USB 有线直连。无线入口已经预留，点击上方圆球不会发起连接。",
+                13f, 0xC8FFFFFF, false);
+        cur.setPadding(0, dp(6), 0, 0);
+        now.addView(cur);
+        content.addView(now, nlp);
+
+        scroll.addView(content);
+        root.addView(scroll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LiquidBottomBar bar = new LiquidBottomBar(this);
+        bar.setSelectedItem(2);
+        bar.setOnItemSelectedListener(index -> {
+            if (index == 0) {
+                startActivity(new Intent(this, MainActivity.class)
+                        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP |
+                                Intent.FLAG_ACTIVITY_SINGLE_TOP));
+            } else if (index == 1) {
+                startActivity(new Intent(this, LogActivity.class));
+            }
+        });
+        FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(72));
+        barLp.gravity = Gravity.BOTTOM;
+        barLp.leftMargin = dp(20);
+        barLp.rightMargin = dp(20);
+        barLp.bottomMargin = dp(18);
+        root.addView(bar, barLp);
+
+        setContentView(root);
     }
 }

@@ -5,7 +5,6 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -13,26 +12,29 @@ import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.File;
-
+/** Liquid-glass control surface for the wired CarPlay bridge. */
 public class MainActivity extends Activity {
     private static final String DIR = AssetInstaller.CARPLAY_DIR;
-
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private TextView rootView;
+
+    private StatusOrbView orb;
     private TextView stateView;
-    private TextView infoView;
+    private TextView detailView;
+    private TextView rootView;
+    private TextView rootValue;
     private TextView logView;
-    private Button primaryBtn;
-    private boolean rootChecked = false;
-    private boolean rootChecking = false;
+    private LiquidButton primaryBtn;
+    private LiquidBottomBar bottomBar;
+
     private volatile String rootState = "检查中…";
+    private volatile boolean rootOk = false;
+    private boolean rootChecking = false;
 
     private final Runnable tick = new Runnable() {
         @Override
@@ -42,168 +44,226 @@ public class MainActivity extends Activity {
         }
     };
 
-    private int dp(int v) {
+    private int dp(float v) {
         return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
     }
 
-    private TextView text(String s, int sp, int color, boolean bold) {
+    private TextView text(String s, float sp, int color, boolean medium) {
         TextView v = new TextView(this);
         v.setText(s);
         v.setTextSize(sp);
         v.setTextColor(color);
-        if (bold) v.setTypeface(Typeface.DEFAULT_BOLD);
+        if (medium) v.setTypeface(LiquidButton.TypefaceHelper.medium());
         v.setLineSpacing(dp(3), 1f);
         return v;
     }
 
-    private Button button(String s, int bg, int fg) {
-        Button b = new Button(this);
-        b.setText(s);
-        b.setTextColor(fg);
-        b.setTextSize(16);
-        b.setAllCaps(false);
-        b.setTypeface(Typeface.DEFAULT_BOLD);
-        GradientDrawable g = new GradientDrawable();
-        g.setShape(GradientDrawable.RECTANGLE);
-        g.setCornerRadius(dp(14));
-        g.setColor(bg);
-        b.setBackground(g);
-        b.setPadding(dp(16), dp(12), dp(16), dp(12));
+    private LinearLayout.LayoutParams lp(int w, int h) {
+        return new LinearLayout.LayoutParams(w, h);
+    }
+
+    private TextView addRow(GlassPanel panel, String label, String value) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(10), 0, dp(10));
+        TextView l = text(label, 13.5f, 0xA8FFFFFF, false);
+        l.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 0.42f));
+        TextView r = text(value, 13.5f, 0xF2FFFFFF, true);
+        r.setGravity(Gravity.END);
+        r.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 0.58f));
+        row.addView(l);
+        row.addView(r);
+        panel.addView(row);
+        View div = new View(this);
+        div.setBackgroundColor(0x16FFFFFF);
+        panel.addView(div, lp(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(0.6f))));
+        return r;
+    }
+
+    private LinearLayout buildContent() {
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(20), dp(28), dp(20), dp(132));
+
+        TextView tiny = text("L I Q U I D   L I N K", 10.5f, 0x99FFFFFF, true);
+        tiny.setLetterSpacing(0.18f);
+        content.addView(tiny);
+
+        TextView title = text("CarPlay 直连", 32f, 0xF5FFFFFF, true);
+        LinearLayout.LayoutParams tlp = lp(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = dp(4);
+        content.addView(title, tlp);
+
+        TextView sub = text("OPPO × iPhone · USB · AirPlay", 13f, 0x99FFFFFF, false);
+        LinearLayout.LayoutParams slp = lp(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = dp(3);
+        content.addView(sub, slp);
+
+        orb = new StatusOrbView(this);
+        LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(dp(228), dp(228));
+        olp.gravity = Gravity.CENTER_HORIZONTAL;
+        olp.topMargin = dp(8);
+        orb.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toggleConnection();
+            }
+        });
+        content.addView(orb, olp);
+
+        stateView = text("未连接", 20f, 0xF5FFFFFF, true);
+        stateView.setGravity(Gravity.CENTER);
+        content.addView(stateView, lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        detailView = text("轻触圆球开始 · 首次连接需允许 Root", 12.5f, 0x99FFFFFF, false);
+        detailView.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams dlp = lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        dlp.topMargin = dp(4);
+        content.addView(detailView, dlp);
+
+        // Floating glass status card.
+        GlassPanel status = new GlassPanel(this);
+        status.setPadding(dp(18), dp(14), dp(18), dp(12));
+        status.setTintColor(0xFF2E8BFF);
+        LinearLayout.LayoutParams stlp = lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        stlp.topMargin = dp(18);
+        content.addView(status, stlp);
+        rootValue = addRow(status, "Root", "检查中…");
+        addRow(status, "分辨率", "1080×2376 · 480dpi");
+        addRow(status, "音频", "REMOTE_SUBMIX · PCM/AAC");
+        addRow(status, "车机画布", "1024×600 · OCar Car+");
+
+        // Primary liquid capsule.
+        primaryBtn = new LiquidButton(this);
+        primaryBtn.setTextSizeSp(17f);
+        primaryBtn.setIconKind(LiquidIcons.POWER);
+        primaryBtn.setLabel("开始连接车机");
+        primaryBtn.setPrimaryStyle(0xFF1FE0B6, 0xFF1E6BFF);
+        primaryBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toggleConnection();
+            }
+        });
+        LinearLayout.LayoutParams blp = lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(64));
+        blp.topMargin = dp(18);
+        content.addView(primaryBtn, blp);
+
+        // Secondary glass capsules.
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rlp = lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = dp(12);
+        content.addView(row, rlp);
+
+        LiquidButton wireless = secondary("无线预留", LiquidIcons.WIFI, 0xFF00C6FF);
+        wireless.setOnClickListener(v -> startActivity(new Intent(this, WirelessActivity.class)));
+        row.addView(wireless, secondaryLp(true));
+
+        LiquidButton logs = secondary("日志", LiquidIcons.LIST, 0xFF8B7CFF);
+        logs.setOnClickListener(v -> startActivity(new Intent(this, LogActivity.class)));
+        row.addView(logs, secondaryLp(false));
+
+        LiquidButton ksu = secondary("Root", LiquidIcons.SHIELD, 0xFF39D6A0);
+        ksu.setOnClickListener(v -> openKernelSu());
+        row.addView(ksu, secondaryLp(false));
+
+        // Log preview card.
+        GlassPanel logPanel = new GlassPanel(this);
+        logPanel.setPadding(dp(18), dp(14), dp(18), dp(14));
+        logPanel.setTintColor(0xFF7A4DFF);
+        LinearLayout.LayoutParams llp = lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        llp.topMargin = dp(16);
+        content.addView(logPanel, llp);
+        LinearLayout lh = new LinearLayout(this);
+        lh.setOrientation(LinearLayout.HORIZONTAL);
+        lh.setGravity(Gravity.CENTER_VERTICAL);
+        TextView ltitle = text("最近日志", 13.5f, 0xF0FFFFFF, true);
+        ltitle.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        lh.addView(ltitle);
+        TextView live = text("LIVE", 10f, 0x99FFFFFF, true);
+        lh.addView(live);
+        logPanel.addView(lh);
+        logView = new TextView(this);
+        logView.setTextColor(0xA8FFFFFF);
+        logView.setTextSize(10.5f);
+        logView.setTypeface(Typeface.MONOSPACE);
+        logView.setLineSpacing(dp(2), 1f);
+        logView.setPadding(0, dp(8), 0, 0);
+        logPanel.addView(logView);
+        return content;
+    }
+
+    private LiquidButton secondary(String label, int icon, int tint) {
+        LiquidButton b = new LiquidButton(this);
+        b.setGlassStyle(tint);
+        b.setIconKind(icon);
+        b.setLabel(label);
+        b.setTextSizeSp(13f);
         return b;
     }
 
-    private LinearLayout card(int bg) {
-        LinearLayout l = new LinearLayout(this);
-        l.setOrientation(LinearLayout.VERTICAL);
-        l.setPadding(dp(18), dp(16), dp(18), dp(16));
-        GradientDrawable g = new GradientDrawable();
-        g.setShape(GradientDrawable.RECTANGLE);
-        g.setCornerRadius(dp(18));
-        g.setColor(bg);
-        l.setBackground(g);
-        return l;
+    private LinearLayout.LayoutParams secondaryLp(boolean first) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0,
+                dp(52), 1f);
+        if (!first) p.leftMargin = dp(8);
+        return p;
     }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        if (getActionBar() != null) getActionBar().hide();
-        boolean darkText = false;
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.rgb(4, 7, 14));
+        root.addView(new AuroraBackgroundView(this), new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(Color.rgb(11, 15, 22));
         scroll.setFillViewport(true);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(18), dp(18), dp(18), dp(28));
-        scroll.addView(root, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        root.addView(text("CarPlay 直连", 28, Color.rgb(245, 247, 250), true));
-        TextView sub = text("OPPO 模拟 iPhone · USB 直连 · AirPlay 视频/音频/触控", 13,
-                Color.rgb(143, 153, 168), false);
-        sub.setPadding(0, dp(4), 0, dp(16));
-        root.addView(sub);
-
-        LinearLayout statusCard = card(Color.rgb(22, 28, 38));
-        root.addView(statusCard, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        rootView = text("Root：检查中…", 14, Color.rgb(174, 184, 200), false);
-        stateView = text("状态：未连接", 20, Color.WHITE, true);
-        stateView.setPadding(0, dp(8), 0, dp(8));
-        infoView = text("分辨率保护：自动保持 1080×2376 / 480dpi\n"
-                        + "音频：REMOTE_SUBMIX → AirPlay（PCM/AAC 自动）\n"
-                        + "显示：虚拟车机屏 1024×600 · OCar Car+ 桌面",
-                13, Color.rgb(145, 156, 172), false);
-        statusCard.addView(stateView);
-        statusCard.addView(rootView);
-        statusCard.addView(infoView);
-
-        Button ksuBtn = button("打开 KernelSU 授权", Color.rgb(35, 43, 58),
-                Color.rgb(218, 225, 236));
-        ksuBtn.setTextSize(14);
-        LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(46));
-        klp.topMargin = dp(10);
-        ksuBtn.setOnClickListener(new View.OnClickListener() {
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setFocusable(false);
+        scroll.addView(buildContent());
+        scroll.post(new Runnable() {
             @Override
-            public void onClick(View v) {
-                Intent i = getPackageManager()
-                        .getLaunchIntentForPackage("me.weishu.kernelsu");
-                if (i == null) {
-                    Toast.makeText(MainActivity.this,
-                            "未找到 KernelSU 管理器", Toast.LENGTH_SHORT).show();
-                } else {
-                    startActivity(i);
+            public void run() {
+                scroll.scrollTo(0, 0);
+            }
+        });
+        root.addView(scroll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        bottomBar = new LiquidBottomBar(this);
+        bottomBar.setSelectedItem(0);
+        bottomBar.setOnItemSelectedListener(new LiquidBottomBar.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(int index) {
+                if (index == 1) {
+                    startActivity(new Intent(MainActivity.this, LogActivity.class));
+                } else if (index == 2) {
+                    startActivity(new Intent(MainActivity.this, WirelessActivity.class));
                 }
             }
         });
-        statusCard.addView(ksuBtn, klp);
+        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(72));
+        blp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        blp.leftMargin = dp(20);
+        blp.rightMargin = dp(20);
+        blp.bottomMargin = dp(18);
+        root.addView(bottomBar, blp);
 
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
-        lp.topMargin = dp(16);
-        primaryBtn = button("开始连接车机", Color.rgb(38, 170, 108), Color.WHITE);
-        primaryBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                String st = CarPlayService.readState();
-                Intent svc = new Intent(MainActivity.this, CarPlayService.class);
-                if (st.equals("idle")) {
-                    svc.setAction(CarPlayService.ACTION_START);
-                    startForegroundCompat(svc);
-                    Toast.makeText(MainActivity.this,
-                            "正在启动，如弹出 Root 授权请选择允许", Toast.LENGTH_LONG).show();
-                } else {
-                    svc.setAction(CarPlayService.ACTION_STOP);
-                    startForegroundCompat(svc);
-                    Toast.makeText(MainActivity.this, "正在断开并恢复手机 USB",
-                            Toast.LENGTH_SHORT).show();
-                }
-                handler.postDelayed(tick, 400);
-            }
-        });
-        root.addView(primaryBtn, lp);
-
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        rlp.topMargin = dp(12);
-        rlp.rightMargin = dp(10);
-        Button wireless = button("无线连接 · 预留", Color.rgb(35, 43, 58), Color.rgb(218, 225, 236));
-        wireless.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                startActivity(new Intent(MainActivity.this, WirelessActivity.class));
-            }
-        });
-        row.addView(wireless, rlp);
-        Button logs = button("查看日志", Color.rgb(35, 43, 58), Color.rgb(218, 225, 236));
-        LinearLayout.LayoutParams rlp2 = new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        rlp2.topMargin = dp(12);
-        logs.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                startActivity(new Intent(MainActivity.this, LogActivity.class));
-            }
-        });
-        row.addView(logs, rlp2);
-        root.addView(row);
-
-        LinearLayout logCard = card(Color.rgb(18, 23, 32));
-        LinearLayout.LayoutParams lcp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lcp.topMargin = dp(16);
-        logCard.addView(text("最近日志", 14, Color.rgb(210, 218, 230), true));
-        logView = text("", 11, Color.rgb(148, 162, 182), false);
-        logView.setTypeface(Typeface.MONOSPACE);
-        logView.setPadding(0, dp(6), 0, 0);
-        logCard.addView(logView);
-        root.addView(logCard, lcp);
-
-        setContentView(scroll);
+        setContentView(root);
         checkRoot();
         if (Build.VERSION.SDK_INT >= 33 &&
                 checkSelfPermission("android.permission.POST_NOTIFICATIONS") !=
@@ -212,14 +272,34 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void openKernelSu() {
+        Intent i = getPackageManager().getLaunchIntentForPackage("me.weishu.kernelsu");
+        if (i == null) {
+            Toast.makeText(this, "未找到 KernelSU 管理器", Toast.LENGTH_SHORT).show();
+        } else {
+            startActivity(i);
+        }
+    }
+
     @SuppressWarnings("deprecation")
-    private void startForegroundCompat(Intent svc) {
-        if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc);
-        else startService(svc);
+    private void toggleConnection() {
+        String st = CarPlayService.readState();
+        Intent svc = new Intent(this, CarPlayService.class);
+        if (st.equals("idle")) {
+            svc.setAction(CarPlayService.ACTION_START);
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc);
+            else startService(svc);
+            Toast.makeText(this, "正在启动 · 如弹出 Root 授权请允许", Toast.LENGTH_LONG).show();
+        } else {
+            svc.setAction(CarPlayService.ACTION_STOP);
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc);
+            else startService(svc);
+            Toast.makeText(this, "正在断开并恢复手机", Toast.LENGTH_SHORT).show();
+        }
+        handler.postDelayed(tick, 350);
     }
 
     private void checkRoot() {
-        rootChecked = true;
         if (rootChecking) return;
         rootChecking = true;
         new Thread(new Runnable() {
@@ -233,9 +313,10 @@ public class MainActivity extends Activity {
                     @Override
                     public void run() {
                         rootChecking = false;
+                        rootOk = ok;
                         rootState = ok ? "已授权" :
-                                "未授权（" + (detail.length() > 80
-                                        ? detail.substring(0, 80) : detail) + "）";
+                                "未授权（" + (detail.length() > 70
+                                        ? detail.substring(0, 70) : detail) + "）";
                         refreshUi();
                     }
                 });
@@ -246,37 +327,60 @@ public class MainActivity extends Activity {
     private void refreshUi() {
         String st = CarPlayService.readState();
         String stateText;
-        if (st.equals("running")) stateText = "已连接 · Car+ 投屏中";
-        else if (st.equals("starting")) stateText = "正在连接车机…";
-        else if (st.equals("stopping")) stateText = "正在断开并恢复手机…";
-        else stateText = "未连接";
+        String detail;
+        if (st.equals("running")) {
+            stateText = "已连接";
+            detail = "Car+ 已投射到车机 · 音频与触控已接管";
+        } else if (st.equals("starting")) {
+            stateText = "正在连接";
+            detail = "准备 USB 与 AirPlay 会话…";
+        } else if (st.equals("stopping")) {
+            stateText = "正在断开";
+            detail = "释放 USB 并恢复手机状态…";
+        } else {
+            stateText = "未连接";
+            detail = "轻触圆球开始 · 首次连接需允许 Root";
+        }
         String err = CarPlayService.getLastError();
-        if (err != null && !err.isEmpty() && st.equals("idle")) stateText += "\n" + err;
-        stateView.setText("状态：" + stateText);
-        rootView.setText("Root：" + rootState);
-        boolean busy = st.equals("starting") || st.equals("running") || st.equals("stopping");
-        primaryBtn.setText(busy ? "断开连接" : "开始连接车机");
-        GradientDrawable g = new GradientDrawable();
-        g.setShape(GradientDrawable.RECTANGLE);
-        g.setCornerRadius(dp(14));
-        g.setColor(busy ? Color.rgb(176, 62, 62) : Color.rgb(38, 170, 108));
-        primaryBtn.setBackground(g);
-        primaryBtn.setEnabled(!st.equals("stopping"));
+        if (err != null && !err.isEmpty() && st.equals("idle")) {
+            stateText = "发生错误";
+            detail = err;
+        }
+        if (stateView != null) stateView.setText(stateText);
+        if (detailView != null) detailView.setText(detail);
+        if (orb != null) orb.setState(st);
+        if (rootValue != null) {
+            rootValue.setText(rootOk ? "已授权" : "未授权");
+            rootValue.setTextColor(rootOk ? 0xFF62E6B4 : 0xFFFFC15E);
+        }
+        if (primaryBtn != null) {
+            primaryBtn.setEnabled(!st.equals("stopping"));
+            if (st.equals("running")) {
+                primaryBtn.setLabel("断开连接");
+                primaryBtn.setPrimaryStyle(0xFFFF7E90, 0xFFD83A56);
+            } else if (st.equals("starting")) {
+                primaryBtn.setLabel("取消连接");
+                primaryBtn.setPrimaryStyle(0xFFFFC15E, 0xFFF08A24);
+            } else if (st.equals("stopping")) {
+                primaryBtn.setLabel("正在断开…");
+                primaryBtn.setPrimaryStyle(0xFF7C8799, 0xFF4F5868);
+            } else {
+                primaryBtn.setLabel("开始连接车机");
+                primaryBtn.setPrimaryStyle(0xFF1FE0B6, 0xFF1E6BFF);
+            }
+        }
 
-        File daemonLog = new File(DIR, "daemon.log");
-        File sessionLog = new File(DIR, "apk_session.log");
-        File startLog = new File(DIR, "start.log");
-        String tail = LogReader.tailLines(daemonLog, 8);
-        if (tail.isEmpty()) tail = LogReader.tailLines(sessionLog, 8);
-        if (tail.isEmpty()) tail = LogReader.tailLines(startLog, 8);
-        if (tail.isEmpty()) tail = "暂无日志。点击“开始连接车机”，并在 KernelSU 允许 Root。";
-        logView.setText(tail);
+        String tail = LogReader.tailLines(new java.io.File(DIR, "daemon.log"), 7);
+        if (tail.isEmpty()) tail = LogReader.tailLines(new java.io.File(DIR, "apk_session.log"), 7);
+        if (tail.isEmpty()) tail = LogReader.tailLines(new java.io.File(DIR, "start.log"), 7);
+        if (tail.isEmpty()) tail = "等待首次连接…";
+        if (logView != null) logView.setText(tail);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        if (!"已授权".equals(rootState)) checkRoot();
+        if (!rootOk) checkRoot();
         handler.removeCallbacks(tick);
         handler.post(tick);
     }

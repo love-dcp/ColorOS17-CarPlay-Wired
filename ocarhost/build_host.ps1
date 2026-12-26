@@ -19,6 +19,8 @@ $files = @(
     'src\com\n\ocarhost\AudioCaptureHost.java',
     'src\com\n\ocarhost\OverlayService.java',
     'src\com\n\ocarhost\OverlayActivity.java',
+    'src\com\n\ocarhost\LiquidIcons.java',
+    'src\com\n\ocarhost\GlassOverlayButton.java',
     'src\com\oplus\ocar\connect\sdk\ocarmanager\CodecSurface.java',
     'src\com\oplus\ocar\connect\sdk\ocarmanager\DisplayCodecSize.java'
 )

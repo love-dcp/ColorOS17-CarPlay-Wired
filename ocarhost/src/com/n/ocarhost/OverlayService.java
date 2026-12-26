@@ -55,15 +55,7 @@ public class OverlayService extends Service {
             }
             Context dc = createDisplayContext(display);
             overlayWm = (WindowManager) dc.getSystemService(Context.WINDOW_SERVICE);
-            final TextView btn = new TextView(dc);
-            btn.setText("←");
-            btn.setTextColor(Color.WHITE);
-            btn.setTextSize(22f);
-            btn.setGravity(Gravity.CENTER);
-            GradientDrawable bg = new GradientDrawable();
-            bg.setShape(GradientDrawable.OVAL);
-            bg.setColor(0xA0000000);
-            btn.setBackground(bg);
+            final GlassOverlayButton btn = new GlassOverlayButton(dc);
             btn.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
