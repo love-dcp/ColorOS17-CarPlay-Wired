@@ -169,6 +169,7 @@ public class WirelessActivity extends Activity implements WirelessController.Lis
         stop.setLabel("停止");
         stop.setTextSizeSp(13f);
         stop.setOnClickListener(v -> {
+            airplayStarted = false;
             WirelessAirplayLauncher.stop();
             controller.stop();
             refreshDevices();
@@ -397,14 +398,19 @@ public class WirelessActivity extends Activity implements WirelessController.Lis
                 stateView.setText("正在连接蓝牙");
                 detailView.setText("RFCOMM 建链中…");
             } else if ("idle".equals(state)) {
-                if (lastError != null) {
+                if (airplayStarted || wirelessDaemonRunning()) {
+                    airplayStarted = true;
+                    stateView.setText("无线已连接");
+                    detailView.setText("AirPlay 运行中 · 蓝牙控制通道已结束");
+                    startButton.setLabel("重新启动蓝牙等待");
+                } else if (lastError != null) {
                     stateView.setText("连接失败");
                     detailView.setText(lastError);
                 } else {
                     stateView.setText("无线链路未启动");
                     detailView.setText("蓝牙 iAP2 发现阶段：等待启动");
+                    startButton.setLabel("启动蓝牙等待");
                 }
-                startButton.setLabel("启动蓝牙等待");
             }
         });
     }
@@ -442,6 +448,37 @@ public class WirelessActivity extends Activity implements WirelessController.Lis
                 ? endpoint.publicKey.substring(0, 32) + "…" : endpoint.publicKey)
                 + "\n正在启动无线 AirPlay 会话（视频/音频/触控）"));
         WirelessAirplayLauncher.start(this, endpoint, this);
+    }
+
+    private boolean wirelessDaemonRunning() {
+        try {
+            java.io.File pidFile = new java.io.File(
+                    "/data/local/tmp/carplay/wireless_daemon.pid");
+            if (!pidFile.exists()) return false;
+            java.io.FileInputStream in = new java.io.FileInputStream(pidFile);
+            byte[] buf = new byte[32];
+            int n = in.read(buf);
+            in.close();
+            if (n <= 0) return false;
+            String pid = new String(buf, 0, n, "UTF-8").trim();
+            if (pid.isEmpty()) return false;
+            return new java.io.File("/proc/" + pid).exists();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        handler.postDelayed(() -> {
+            if (wirelessDaemonRunning()) {
+                airplayStarted = true;
+                stateView.setText("无线已连接");
+                detailView.setText("AirPlay 运行中 · 蓝牙控制通道已结束");
+                startButton.setLabel("重新启动蓝牙等待");
+            }
+        }, 300);
     }
 
     @Override

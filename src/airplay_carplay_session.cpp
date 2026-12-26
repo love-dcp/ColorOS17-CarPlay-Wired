@@ -4778,8 +4778,11 @@ struct AirPlayCarPlaySession::Impl {
                 // on that card, if the cast display is still showing the
                 // launcher, start the car map activity explicitly on the cast
                 // display; Android delivers it to the existing map instance.
-                if (tap_x >= 604 && tap_x <= 788 && tap_y >= 265 &&
-                    tap_y <= 446 && inject_display_id > 0) {
+                if (tap_x >= 604 * (cfg.canvas_width > 1.0f ? cfg.canvas_width / 1024.0f : 1.0f) &&
+                    tap_x <= 788 * (cfg.canvas_width > 1.0f ? cfg.canvas_width / 1024.0f : 1.0f) &&
+                    tap_y >= 265 * (cfg.canvas_height > 1.0f ? cfg.canvas_height / 600.0f : 1.0f) &&
+                    tap_y <= 446 * (cfg.canvas_height > 1.0f ? cfg.canvas_height / 600.0f : 1.0f) &&
+                    inject_display_id > 0) {
                     const int did = inject_display_id;
                     std::thread([did]() {
                         char mcmd[1024];
@@ -4804,8 +4807,11 @@ struct AirPlayCarPlaySession::Impl {
                 // expects a real CarCast client and does nothing on the
                 // virtual cast display.  End this AirPlay session instead,
                 // which makes the head unit fall back to its own UI.
-                if (tap_x >= 52 && tap_x <= 236 && tap_y >= 72 &&
-                    tap_y <= 253 && inject_display_id > 0) {
+                if (tap_x >= 52 * (cfg.canvas_width > 1.0f ? cfg.canvas_width / 1024.0f : 1.0f) &&
+                    tap_x <= 236 * (cfg.canvas_width > 1.0f ? cfg.canvas_width / 1024.0f : 1.0f) &&
+                    tap_y >= 72 * (cfg.canvas_height > 1.0f ? cfg.canvas_height / 600.0f : 1.0f) &&
+                    tap_y <= 253 * (cfg.canvas_height > 1.0f ? cfg.canvas_height / 600.0f : 1.0f) &&
+                    inject_display_id > 0) {
                     const int did = inject_display_id;
                     const int pid = static_cast<int>(getpid());
                     std::thread([did, pid]() {
