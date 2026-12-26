@@ -43,13 +43,23 @@ public class CarPlayService extends Service {
     private int lastPollState = -1;
     private boolean usbConnected = false;
     private boolean usbSeenRunning = false;
+    private boolean usbPowered = false;
+    private long runningSince = 0;
     private long usbDisconnectedAt = 0;
     private boolean usbReceiverRegistered = false;
+    // Do not let the car's role-switch / USB re-enumeration (brief VBUS and
+    // UDC disappearance at session start) look like a physical unplug.
+    private static final long RUNNING_SETTLE_MS = 15000L;
+    private static final long USB_LOST_MS = 10000L;
+    private static final long POWER_UNPLUG_DEBOUNCE_MS = 3000L;
 
     private final Runnable autoStopRunnable = new Runnable() {
         @Override
         public void run() {
-            if (requested && !stopping) {
+            long now = System.currentTimeMillis();
+            if (requested && !stopping && isRunningState(uiState) &&
+                    runningSince > 0 && now - runningSince >= RUNNING_SETTLE_MS &&
+                    !usbConnected && !usbPowered) {
                 beginAutoStop("USB 已拔出，自动断开连接");
             }
         }
@@ -61,10 +71,14 @@ public class CarPlayService extends Service {
             if (intent == null) return;
             String action = intent.getAction();
             if (Intent.ACTION_POWER_DISCONNECTED.equals(action)) {
-                // VBUS removed: physical cable unplug. Keep a short debounce.
+                // VBUS removed. Debounce: car USB role-switch can also drop
+                // VBUS briefly, so only stop after the session is stable and
+                // USB_STATE also reports disconnected.
+                usbPowered = false;
                 handler.removeCallbacks(autoStopRunnable);
-                handler.postDelayed(autoStopRunnable, 1200);
+                handler.postDelayed(autoStopRunnable, POWER_UNPLUG_DEBOUNCE_MS);
             } else if (Intent.ACTION_POWER_CONNECTED.equals(action)) {
+                usbPowered = true;
                 handler.removeCallbacks(autoStopRunnable);
             } else if (ACTION_USB_STATE.equals(action)) {
                 boolean conn = intent.getBooleanExtra(EXTRA_USB_CONNECTED, false);
@@ -93,18 +107,26 @@ public class CarPlayService extends Service {
             if (!err.isEmpty()) lastError = err;
             if (!st.equals(uiState)) {
                 uiState = st;
+                if (isRunningState(st)) {
+                    if (runningSince == 0) runningSince = System.currentTimeMillis();
+                } else {
+                    runningSince = 0;
+                }
                 updateNotification(st);
             }
             // Physical unplug fallback: only after we saw USB connected while
-            // AirPlay was actually running.  This avoids stopping during the
-            // gadget re-enumeration / role-switch phase at session start.
+            // AirPlay was actually running and after the car-side setup has
+            // settled.  This avoids stopping during gadget re-enumeration.
             if (isRunningState(st)) {
+                long now = System.currentTimeMillis();
                 if (usbConnected) {
                     usbSeenRunning = true;
                     usbDisconnectedAt = 0;
-                } else if (usbSeenRunning) {
-                    if (usbDisconnectedAt == 0) usbDisconnectedAt = System.currentTimeMillis();
-                    if (System.currentTimeMillis() - usbDisconnectedAt > 8000) {
+                } else if (usbSeenRunning &&
+                        runningSince > 0 &&
+                        now - runningSince >= RUNNING_SETTLE_MS) {
+                    if (usbDisconnectedAt == 0) usbDisconnectedAt = now;
+                    if (now - usbDisconnectedAt > USB_LOST_MS) {
                         handler.removeCallbacks(autoStopRunnable);
                         beginAutoStop("USB 连接丢失，自动断开连接");
                         return;
@@ -207,6 +229,9 @@ public class CarPlayService extends Service {
             Intent sticky = registerReceiver(null, new IntentFilter(ACTION_USB_STATE));
             usbConnected = sticky != null
                     && sticky.getBooleanExtra(EXTRA_USB_CONNECTED, false);
+            Intent batt = registerReceiver(null,
+                    new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            usbPowered = batt != null && batt.getIntExtra("plugged", 0) != 0;
         } catch (Throwable ignored) {
         }
     }
