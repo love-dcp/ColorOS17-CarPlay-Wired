@@ -9,6 +9,10 @@
 > iPhone USB descriptors + FunctionFS, iAP2/Apple authentication, AirPlay RTSP/H.264/audio/RTP,
 > plus an OCar Car+ virtual car display and an all-in-one control APK.
 
+<p align="center">
+  <img src="docs/showcase.jpg" width="360" alt="CarPlay 直连展示">
+</p>
+
 ---
 
 ## 1. 状态

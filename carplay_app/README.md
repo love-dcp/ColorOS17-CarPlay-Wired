@@ -1,5 +1,9 @@
 # CarPlay 直连 APK（com.n.ocarhost）
 
+<p align="center">
+  <img src="../docs/showcase.jpg" width="360" alt="CarPlay 直连展示">
+</p>
+
 一个 APK 集成：控制界面、Root 会话服务、USB gadget 启动/恢复、AirPlay daemon、OCar 虚拟车机屏 helper、悬浮返回按钮、音频采集、分辨率保护和日志。
 
 ## 使用
