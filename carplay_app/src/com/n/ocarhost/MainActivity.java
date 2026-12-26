@@ -35,6 +35,7 @@ public class MainActivity extends Activity {
     private volatile String rootState = "检查中…";
     private volatile boolean rootOk = false;
     private boolean rootChecking = false;
+    private boolean autoConnectAttempted = false;
 
     private final Runnable tick = new Runnable() {
         @Override
@@ -286,6 +287,7 @@ public class MainActivity extends Activity {
         String st = CarPlayService.readState();
         Intent svc = new Intent(this, CarPlayService.class);
         if (st.equals("idle")) {
+            autoConnectAttempted = true;
             svc.setAction(CarPlayService.ACTION_START);
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc);
             else startService(svc);
@@ -318,10 +320,27 @@ public class MainActivity extends Activity {
                                 "未授权（" + (detail.length() > 70
                                         ? detail.substring(0, 70) : detail) + "）";
                         refreshUi();
+                        maybeAutoConnect();
                     }
                 });
             }
         }).start();
+    }
+
+    /** Auto-start once per Activity launch; manual disconnect stays manual until reopen. */
+    private void maybeAutoConnect() {
+        if (autoConnectAttempted || !rootOk) return;
+        autoConnectAttempted = true;
+        String st = CarPlayService.readState();
+        if (!st.equals("idle")) {
+            return;
+        }
+        Intent svc = new Intent(this, CarPlayService.class);
+        svc.setAction(CarPlayService.ACTION_START);
+        if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc);
+        else startService(svc);
+        Toast.makeText(this, "已自动开始连接", Toast.LENGTH_SHORT).show();
+        handler.postDelayed(tick, 350);
     }
 
     private void refreshUi() {
@@ -339,7 +358,7 @@ public class MainActivity extends Activity {
             detail = "释放 USB 并恢复手机状态…";
         } else {
             stateText = "未连接";
-            detail = "轻触圆球开始 · 首次连接需允许 Root";
+            detail = "打开 App 自动连接 · 也可手动点击";
         }
         String err = CarPlayService.getLastError();
         if (err != null && !err.isEmpty() && st.equals("idle")) {
@@ -381,6 +400,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (!rootOk) checkRoot();
+        else maybeAutoConnect();
         handler.removeCallbacks(tick);
         handler.post(tick);
     }

@@ -199,7 +199,9 @@ powershell -ExecutionPolicy Bypass -File carplay_app\build_app.ps1
 1. 安装 `CarPlay-APP.apk`。
 2. 打开 **CarPlay 直连**；若 Root 未授权，点“打开 KernelSU 授权”并在 KernelSU 超级用户中允许
    `com.n.ocarhost`；Root 已授权时状态卡片会显示“已授权”。
-3. 点 **开始连接车机**（或轻触状态球）。首次启动会切换 USB gadget，电脑端 ADB 会暂时断开，这是正常的。
+3. Root 授权后，**打开 App 会自动开始连接**（也可点“开始连接车机”或轻触状态球手动启动）。
+   首次启动会切换 USB gadget，电脑端 ADB 会暂时断开，这是正常的。
+4. 手动断开后不会立刻自动重连；此时点 **开始连接车机** 或状态球即可再次连接；重新打开 App 时会再次自动连接。
 4. 连接后：
    - 车机显示 Car+ 桌面；
    - 音频走车机；
