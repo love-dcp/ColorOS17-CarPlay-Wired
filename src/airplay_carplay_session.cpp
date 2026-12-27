@@ -4035,7 +4035,7 @@ struct AirPlayCarPlaySession::Impl {
                 close(efd);
                 return false;
             }
-            start_iap2_event_link();
+            if (cfg.enable_iap2_event_link) start_iap2_event_link();
             event_fd = efd;
             event_channel_connected = true;
             event_thread = std::thread([&, efd]() {

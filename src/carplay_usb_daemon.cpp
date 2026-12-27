@@ -2953,6 +2953,7 @@ static int run_wireless_airplay_mode(const std::string& host, uint16_t port,
     acfg.enable_discovery_probe = host.empty();
     acfg.enable_screenrecord = true;
     acfg.enable_touch_injection = true;
+    acfg.enable_iap2_event_link = true;
     acfg.wait_for_ctrl_invite = false;
     acfg.session_endpoint_file = std::string(STATE_DIR) + "/session_endpoint.txt";
     acfg.logger = [](const std::string& line) {

@@ -316,6 +316,11 @@ struct AirPlaySessionConfig {
     bool wait_for_ctrl_invite = false;
     bool enable_mdns = true;
     bool enable_discovery_probe = true;
+    // Second native iAP2 endpoint bound to the AirPlay event channel. Needed
+    // by the wireless (Bluetooth iAP2 -> Wi-Fi AirPlay) receiver path; wired
+    // car head units provide their own USB iAP2 transport and do not want a
+    // second endpoint started on the event channel.
+    bool enable_iap2_event_link = false;
     bool enable_screenrecord = true;
     bool enable_touch_injection = true;
     bool selftest_mode = false;

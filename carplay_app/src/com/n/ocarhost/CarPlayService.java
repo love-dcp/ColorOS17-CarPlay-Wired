@@ -52,14 +52,30 @@ public class CarPlayService extends Service {
     private static final long RUNNING_SETTLE_MS = 15000L;
     private static final long USB_LOST_MS = 10000L;
     private static final long POWER_UNPLUG_DEBOUNCE_MS = 3000L;
+    // The car's custom iPhone USB gadget leaves Android USB_STATE and the
+    // battery "plugged" flag false even while CarPlay is connected.  Power
+    // based auto-stop therefore killed healthy car sessions at +15 s.
+    // Keep physical unplug handling out of the service; Stop button /
+    // return-to-car card / daemon exit handle session teardown.
+    private static final boolean USB_UNPLUG_AUTOSTOP = false;
 
     private final Runnable autoStopRunnable = new Runnable() {
         @Override
         public void run() {
             long now = System.currentTimeMillis();
-            if (requested && !stopping && isRunningState(uiState) &&
+            boolean poweredNow;
+            try {
+                Intent batt = registerReceiver(null,
+                        new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                poweredNow = usbPowered || (batt != null &&
+                        batt.getIntExtra("plugged", 0) != 0);
+            } catch (Throwable t) {
+                poweredNow = usbPowered;
+            }
+            if (USB_UNPLUG_AUTOSTOP && requested && !stopping &&
+                    isRunningState(uiState) &&
                     runningSince > 0 && now - runningSince >= RUNNING_SETTLE_MS &&
-                    !usbConnected && !usbPowered) {
+                    !usbConnected && !poweredNow) {
                 beginAutoStop("USB 已拔出，自动断开连接");
             }
         }
@@ -122,7 +138,7 @@ public class CarPlayService extends Service {
                 if (usbConnected) {
                     usbSeenRunning = true;
                     usbDisconnectedAt = 0;
-                } else if (usbSeenRunning &&
+                } else if (USB_UNPLUG_AUTOSTOP && usbSeenRunning &&
                         runningSince > 0 &&
                         now - runningSince >= RUNNING_SETTLE_MS) {
                     if (usbDisconnectedAt == 0) usbDisconnectedAt = now;
