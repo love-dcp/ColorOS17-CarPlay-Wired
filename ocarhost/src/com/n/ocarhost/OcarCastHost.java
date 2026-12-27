@@ -73,6 +73,7 @@ public final class OcarCastHost {
     private static Object touchInputManager;
     private static Method touchInjectMethod;
     private static Method touchSetDisplayIdMethod;
+    private static boolean touchInjectWithDisplay = false;
     private static long touchDownTime = 0;
     private static boolean touchInjectorTried = false;
     private static int touchInjectFailures = 0;
@@ -398,14 +399,27 @@ public final class OcarCastHost {
                 if (!touchInjectorTried) {
                     touchInjectorTried = true;
                     try {
+                        // Android 14+/16: InputManager.getInstance()
+                        // was removed; InputManagerGlobal is the actual
+                        // singleton and exposes
+                        // injectInputEvent(InputEvent, mode, displayId).
                         Class<?> im = Class.forName(
-                                "android.hardware.input.InputManager");
+                                "android.hardware.input.InputManagerGlobal");
                         Method gi = im.getMethod("getInstance");
                         touchInputManager = gi.invoke(null);
-                        touchInjectMethod = im.getMethod("injectInputEvent",
-                                android.view.InputEvent.class, int.class);
-                        touchSetDisplayIdMethod = android.view.InputEvent.class
-                                .getMethod("setDisplayId", int.class);
+                        try {
+                            touchInjectMethod = im.getMethod("injectInputEvent",
+                                    android.view.InputEvent.class,
+                                    int.class, int.class);
+                            touchInjectWithDisplay = true;
+                        } catch (NoSuchMethodException nsme) {
+                            touchInjectMethod = im.getMethod("injectInputEvent",
+                                    android.view.InputEvent.class, int.class);
+                            touchSetDisplayIdMethod =
+                                    android.view.InputEvent.class
+                                            .getMethod("setDisplayId",
+                                                    int.class);
+                        }
                         log("touch injector ready=" + (touchInputManager != null));
                     } catch (Throwable t) {
                         log("touch injector init failed: " + t);
@@ -413,7 +427,7 @@ public final class OcarCastHost {
                 }
             }
             if (touchInputManager != null && touchInjectMethod != null &&
-                    touchSetDisplayIdMethod != null) {
+                    (touchInjectWithDisplay || touchSetDisplayIdMethod != null)) {
                 long now = android.os.SystemClock.uptimeMillis();
                 synchronized (OcarCastHost.class) {
                     if (action == MotionEvent.ACTION_DOWN ||
@@ -425,8 +439,14 @@ public final class OcarCastHost {
                 MotionEvent ev = MotionEvent.obtain(touchDownTime, now, action,
                         x, y, 0);
                 try {
-                    touchSetDisplayIdMethod.invoke(ev, displayId);
-                    Object r = touchInjectMethod.invoke(touchInputManager, ev, 0);
+                    Object r;
+                    if (touchInjectWithDisplay) {
+                        r = touchInjectMethod.invoke(touchInputManager, ev,
+                                0, displayId);
+                    } else {
+                        touchSetDisplayIdMethod.invoke(ev, displayId);
+                        r = touchInjectMethod.invoke(touchInputManager, ev, 0);
+                    }
                     ok = Boolean.TRUE.equals(r);
                 } finally {
                     ev.recycle();
