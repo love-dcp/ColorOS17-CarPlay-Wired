@@ -648,6 +648,9 @@ public final class OcarCastHost {
         int h = args.length > 1 ? Integer.parseInt(args[1]) : 600;
         int dpi = args.length > 2 ? Integer.parseInt(args[2]) : 128;
         int bitrate = args.length > 3 ? Integer.parseInt(args[3]) : 6000000;
+        int frameRate = args.length > 4 ? Integer.parseInt(args[4])
+                : ((w >= 1280 && h >= 720) ? 60 : 30);
+        if (frameRate != 30 && frameRate != 60) frameRate = 30;
         castW = w;
         castH = h;
         castDpi = dpi;
@@ -667,7 +670,8 @@ public final class OcarCastHost {
         } catch (Throwable ignored) {
         }
         try {
-            log("start " + w + "x" + h + "@" + dpi + " bitrate=" + bitrate);
+            log("start " + w + "x" + h + "@" + dpi + " bitrate=" + bitrate
+                    + " fps=" + frameRate);
             savePhoneDisplayState();
             runSh("rm -f " + AMAP_STOPPED_FLAG);
             startDetachedExitGuard(android.os.Process.myPid());
@@ -677,7 +681,7 @@ public final class OcarCastHost {
             fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT,
                     MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
             fmt.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
-            fmt.setInteger(MediaFormat.KEY_FRAME_RATE, 60);
+            fmt.setInteger(MediaFormat.KEY_FRAME_RATE, frameRate);
             fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
             // Low-latency H.264 profile for mirroring: no B-frames, CBR bit
             // pacing, header on every sync frame, and repeat the last frame
