@@ -3275,6 +3275,7 @@ struct AirPlayCarPlaySession::Impl {
     std::mutex data_q_mu;
     std::condition_variable data_q_cv;
     std::deque<QueuedVideoFrame> data_queue;
+    bool video_skip_until_keyframe = false;
     // A few frames only: under Wi-Fi / head-unit backpressure keep latency
     // bounded by dropping the oldest queued frame (drop-oldest), never by
     // blocking the encoder/read thread.
@@ -4736,10 +4737,11 @@ struct AirPlayCarPlaySession::Impl {
         return false;
     }
 
-    void clear_video_queue() {
+    void clear_video_queue(bool reset_skip = true) {
         std::lock_guard<std::mutex> lk(data_q_mu);
         data_queue.clear();
         video_queue_depth.store(0);
+        video_skip_until_keyframe = !reset_skip;
     }
 
     void data_sender_loop() {
@@ -4842,24 +4844,55 @@ struct AirPlayCarPlaySession::Impl {
         msg.opcode = msg.bytes.size() > 4 ? msg.bytes[4] : 0;
         bool dropped = false;
         size_t depth_after = 0;
+        uint64_t dropped_count = 0;
         {
             std::lock_guard<std::mutex> lk(data_q_mu);
-            if (data_queue.size() >= kMaxVideoQueue) {
-                data_queue.pop_front();
-                video_dropped_oldest.fetch_add(1);
+            if (msg.keyframe) {
+                // A fresh IDR supersedes everything queued for the old
+                // reference chain; never drop the IDR to make room for a P.
+                if (!data_queue.empty()) {
+                    video_dropped_oldest.fetch_add(data_queue.size());
+                }
+                data_queue.clear();
+                video_skip_until_keyframe = false;
+                data_queue.push_back(std::move(msg));
+                depth_after = data_queue.size();
+                video_queue_depth.store(static_cast<int>(depth_after));
+            } else if (video_skip_until_keyframe) {
                 dropped = true;
+                dropped_count = video_dropped_oldest.fetch_add(1) + 1;
+            } else if (data_queue.size() >= kMaxVideoQueue) {
+                dropped = true;
+                bool front_is_key = !data_queue.empty() &&
+                                    data_queue.front().keyframe;
+                if (front_is_key) {
+                    // Keep the queued IDR + its P chain; skip newer P frames
+                    // until the next IDR instead of sending broken references.
+                    dropped_count = video_dropped_oldest.fetch_add(1) + 1;
+                    video_skip_until_keyframe = true;
+                } else {
+                    // No IDR left in the queue: dropping a P would corrupt
+                    // every later P frame.  Flush and wait for an IDR.
+                    const uint64_t old = data_queue.size();
+                    data_queue.clear();
+                    video_dropped_oldest.fetch_add(old + 1);
+                    dropped_count = video_dropped_oldest.load();
+                    video_skip_until_keyframe = true;
+                    video_queue_depth.store(0);
+                }
+            } else {
+                data_queue.push_back(std::move(msg));
+                depth_after = data_queue.size();
+                video_queue_depth.store(static_cast<int>(depth_after));
             }
-            data_queue.push_back(std::move(msg));
-            depth_after = data_queue.size();
-            video_queue_depth.store(static_cast<int>(depth_after));
         }
         data_q_cv.notify_one();
         if (dropped) {
-            const uint64_t d = video_dropped_oldest.load();
-            if (d <= 3 || d % 30 == 0) {
-                logf("airplay: video queue full -> dropped oldest (drops=%llu, "
-                     "depth=%zu)", static_cast<unsigned long long>(d),
-                     depth_after);
+            if (dropped_count <= 3 || dropped_count % 30 == 0) {
+                logf("airplay: video queue full -> dropped (drops=%llu, "
+                     "depth=%zu, wait_key=%d)",
+                     static_cast<unsigned long long>(dropped_count),
+                     depth_after, video_skip_until_keyframe ? 1 : 0);
             }
         }
         return true;
@@ -6162,6 +6195,10 @@ struct AirPlayCarPlaySession::Impl {
                                                       hw_pps.end());
                                     auto config =
                                         build_config_packet(cfg_annexb);
+                                    // Flush any fallback/P frames from the old
+                                    // config before sending the real avcC; the
+                                    // next valid IDR clears the skip state.
+                                    clear_video_queue(false);
                                     int cfd = -1;
                                     {
                                         std::lock_guard<std::mutex> lk(data_mu);
@@ -6207,7 +6244,7 @@ struct AirPlayCarPlaySession::Impl {
                                         build_config_packet(cfg_annexb);
                                     // Drop queued frames that belong to the
                                     // old SPS/PPS/profile before swapping.
-                                    clear_video_queue();
+                                    clear_video_queue(false);
                                     int cfd = -1;
                                     {
                                         std::lock_guard<std::mutex> lk(data_mu);
