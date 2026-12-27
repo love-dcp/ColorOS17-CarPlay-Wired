@@ -276,6 +276,11 @@ if [ -d "$GADGET" ]; then
     mkdir -p "$CONFIG_DIR/strings/0x409" 2>/dev/null || true
 
     # Restore UDC through Android init using the saved non-accessory config.
+    # Keep persist.sys.usb.config in sync: ColorOS reuses that persistent
+    # value when the cable is moved from the car back to a PC.  Setting only
+    # sys.usb.config leaves ADB unavailable on the next PC connection until
+    # the user manually runs these two setprop commands.
+    setprop persist.sys.usb.config "$ORIG_USB_CONFIG" 2>/dev/null || true
     setprop sys.usb.config none 2>/dev/null || true
     sleep 0.3
     setprop sys.usb.config "$ORIG_USB_CONFIG" 2>/dev/null || true
@@ -292,8 +297,14 @@ if [ -d "$GADGET" ]; then
         i=$((i + 1))
     done
 
+    # Re-assert both properties once init has bound the UDC; some vendor
+    # services rewrite sys.usb.config during the transition.
+    setprop persist.sys.usb.config "$ORIG_USB_CONFIG" 2>/dev/null || true
+    setprop sys.usb.config "$ORIG_USB_CONFIG" 2>/dev/null || true
+
     if [ -n "$UDC_READ" ]; then
         log "UDC rebound via init ($ORIG_USB_CONFIG): $UDC_READ"
+        log "persist.sys.usb.config=$(getprop persist.sys.usb.config 2>/dev/null) sys.usb.config=$(getprop sys.usb.config 2>/dev/null)"
     else
         log "WARN: init did not bind UDC within 2.5s; manual fallback"
         for link in "$CONFIG_DIR"/f*; do
