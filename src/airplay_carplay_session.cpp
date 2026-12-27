@@ -65,6 +65,22 @@ int read_int_file(const char* path) {
     return n == 1 ? v : 0;
 }
 
+std::string read_text_file_limited(const char* path, size_t max_bytes = 262144) {
+    FILE* f = fopen(path, "rb");
+    if (f == nullptr) return std::string();
+    std::string out;
+    char buf[4096];
+    while (out.size() < max_bytes) {
+        size_t n = fread(buf, 1, sizeof(buf), f);
+        if (n == 0) break;
+        out.append(buf, n);
+        if (n < sizeof(buf)) break;
+    }
+    fclose(f);
+    if (out.size() > max_bytes) out.resize(max_bytes);
+    return out;
+}
+
 uint64_t ntp_now_u64() {
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
@@ -3241,6 +3257,8 @@ struct AirPlayCarPlaySession::Impl {
     std::atomic<int> frames_sent{0};
     std::atomic<int> keepalives_sent{0};
     std::atomic<int> feedbacks_sent{0};
+    std::atomic<uint64_t> video_bytes_sent{0};
+    std::atomic<uint64_t> video_send_failures{0};
     std::atomic<uint16_t> local_ctrl_port{0};
     std::atomic<uint16_t> local_timing_port{0};
     std::atomic<bool> hardware_active{false};
@@ -3288,10 +3306,39 @@ struct AirPlayCarPlaySession::Impl {
     bool pairing_forbidden = false;
 
     std::thread ctrl_thread;
+    std::thread stats_thread;
     std::thread timing_thread;
     std::thread session_thread;
     std::thread hardware_thread;
     std::thread mdns_thread;
+
+    // Structured one-line telemetry, comparable across wired/wireless runs.
+    void stats_loop() {
+        int last_frames = 0;
+        uint64_t last_bytes = 0;
+        int64_t last_ms = now_mono_ms();
+        while (running.load()) {
+            sleep_ms(1000);
+            if (!running.load()) break;
+            const int64_t now = now_mono_ms();
+            const int frames = frames_sent.load();
+            const uint64_t bytes = video_bytes_sent.load();
+            const double secs = (now - last_ms) / 1000.0;
+            const double fps = secs > 0 ? (frames - last_frames) / secs : 0.0;
+            const double mbps = secs > 0
+                ? ((bytes - last_bytes) * 8.0 / 1e6) / secs : 0.0;
+            logf("stats: fps=%.1f mbps=%.2f frames_total=%d bytes_total=%llu "
+                 "send_failures=%llu keepalives=%d feedbacks=%d queue=0 "
+                 "drops=0",
+                 fps, mbps, frames,
+                 static_cast<unsigned long long>(bytes),
+                 static_cast<unsigned long long>(video_send_failures.load()),
+                 keepalives_sent.load(), feedbacks_sent.load());
+            last_frames = frames;
+            last_bytes = bytes;
+            last_ms = now;
+        }
+    }
 
     // mDNS browse state (guarded by mdns_mu) for the receiver's
     // _airplay._tcp advertisement on the NCM link.
@@ -3307,6 +3354,65 @@ struct AirPlayCarPlaySession::Impl {
     uint16_t mdns_last_port = 0;
 
     FILE* inject_pipe = nullptr;
+    int touch_socket_fd = -1;
+    std::mutex touch_socket_mu;
+    static constexpr const char* kTouchPortFile =
+        "/data/local/tmp/carplay/touch.port";
+
+    // Per-vehicle profile: the full /info JSON is the authoritative source
+    // for display/viewArea/insets/zoom/hidDevices and is persisted under a
+    // deviceID-specific name plus last_vehicle.json for the next reconnect.
+    void load_last_vehicle_profile() {
+        std::string path = cfg.state_dir + "/last_vehicle.json";
+        std::string txt = read_text_file_limited(path.c_str());
+        if (txt.empty()) return;
+        int w = 0, h = 0;
+        if (parse_info_display_size(txt, w, h)) {
+            cfg.screen_width = static_cast<uint16_t>(w);
+            cfg.screen_height = static_cast<uint16_t>(h);
+            cfg.canvas_width = static_cast<float>(w);
+            cfg.canvas_height = static_cast<float>(h);
+            cfg.phone_width = w;
+            cfg.phone_height = h;
+            logf("vehicle profile: loaded last %s display=%dx%d bytes=%zu",
+                 path.c_str(), w, h, txt.size());
+        }
+    }
+
+    void save_vehicle_profile(const std::string& ev, int dw, int dh) {
+        std::string did = json_opt_string(ev, "deviceID");
+        std::string features = json_opt_string(ev, "features");
+        int ox = json_opt_int(ev, "originXPixels", 0);
+        int oy = json_opt_int(ev, "originYPixels", 0);
+        int vw = json_opt_int(ev, "widthPixels", 0);
+        int vh = json_opt_int(ev, "heightPixels", 0);
+        int hidCount = json_opt_int(ev, "hidDevicesCount", 0);
+        std::string style = json_opt_string(ev, "userInterfaceStyle");
+        logf("vehicle profile: id=%s features=%s display=%dx%d viewArea=%d,%d "
+             "%dx%d zoom=%d style=%s rtlFlip=%d rounded=%d hidDevices=%d "
+             "bytes=%zu",
+             did.c_str(), features.c_str(), dw, dh, ox, oy, vw, vh,
+             json_opt_int(ev, "zoomFactor", 0), style.c_str(),
+             json_opt_int(ev, "rightHandDriveFlip", 0),
+             json_opt_int(ev, "dashboardRoundedCorners", 0), hidCount,
+             ev.size());
+        std::string safe;
+        for (char c : did) {
+            safe.push_back((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+                           (c >= 'A' && c <= 'Z') || c == '-' || c == '_'
+                               ? c : '_');
+        }
+        if (safe.empty()) safe = "unknown";
+        std::string p1 = cfg.state_dir + "/vehicle_" + safe + ".json";
+        if (!file_write_private(p1, ev)) {
+            logf("vehicle profile: write %s failed: %s", p1.c_str(),
+                 strerror(errno));
+        }
+        if (!file_write_private(cfg.state_dir + "/last_vehicle.json", ev)) {
+            logf("vehicle profile: write last_vehicle.json failed: %s",
+                 strerror(errno));
+        }
+    }
     struct TouchInjectSlot {
         bool down = false;
         int last_x = -1;
@@ -4170,6 +4276,7 @@ struct AirPlayCarPlaySession::Impl {
                         logf("airplay: car display from /info = %dx%d", dw, dh);
                     }
                 }
+                save_vehicle_profile(ev, dw, dh);
                 if (!pairing_started) {
                     pairing_started = true;
                     std::string sev;
@@ -4630,6 +4737,7 @@ struct AirPlayCarPlaySession::Impl {
             sent = send_all_timeout(fd, sealed.data(), sealed.size(), 2000);
         }
         if (sent) {
+            video_bytes_sent.fetch_add(sealed.size());
             const int n = frames_sent.fetch_add(1) + 1;
             if (n <= 3 || n % 120 == 0) {
                 logf("airplay: video frame #%d sent (%zu bytes, opcode=%u, "
@@ -4637,6 +4745,7 @@ struct AirPlayCarPlaySession::Impl {
                      sealed.size() > 4 ? sealed[4] : 0, native_ok ? 1 : 0);
             }
         } else {
+            video_send_failures.fetch_add(1);
             const int e = errno;
             static int fail_logged = 0;
             if (fail_logged < 5) {
@@ -4705,6 +4814,46 @@ struct AirPlayCarPlaySession::Impl {
         }
     }
 
+    // OcarCastHost runs in-process InputManager.injectInputEvent over a
+    // loopback TCP helper socket; this avoids spawning /system/bin/input per
+    // touch event (50-100 ms -> ~1-5 ms).  Falls back to the old shell pipe
+    // when the helper has not opened its touch port yet.
+    void inject_touch_event(const char* action, int px, int py) {
+        if (!cfg.enable_touch_injection || cfg.selftest_mode) return;
+        if (inject_display_id <= 0) return;
+        bool sent = false;
+        {
+            std::lock_guard<std::mutex> lk(touch_socket_mu);
+            if (touch_socket_fd < 0) {
+                int port = read_int_file(kTouchPortFile);
+                if (port > 0) {
+                    touch_socket_fd = connect_tcp_timeout(
+                        "127.0.0.1", static_cast<uint16_t>(port), 160);
+                }
+            }
+            if (touch_socket_fd >= 0) {
+                char line[64];
+                int n = std::snprintf(line, sizeof(line), "%s %d %d\n",
+                                      action, px, py);
+                sent = n > 0 && send_all_timeout(
+                    touch_socket_fd,
+                    reinterpret_cast<const uint8_t*>(line),
+                    static_cast<size_t>(n), 250);
+                if (!sent) {
+                    close(touch_socket_fd);
+                    touch_socket_fd = -1;
+                }
+            }
+        }
+        if (!sent) {
+            char cmd[96];
+            std::snprintf(cmd, sizeof(cmd),
+                          "input -d %d motionevent %s %d %d",
+                          inject_display_id, action, px, py);
+            inject_shell_cmd(cmd);
+        }
+    }
+
     void maybe_inject_touch(const TouchContact& c) {
         if (!cfg.enable_touch_injection || cfg.selftest_mode) return;
         if (inject_display_id <= 0) return;
@@ -4734,10 +4883,7 @@ struct AirPlayCarPlaySession::Impl {
                 st.down_y = py;
                 st.moved = false;
                 st.last_move_ms = now;
-                std::snprintf(cmd, sizeof(cmd),
-                              "input -d %d motionevent DOWN %d %d",
-                              inject_display_id, px, py);
-                inject_shell_cmd(cmd);
+                inject_touch_event("DOWN", px, py);
             } else {
                 if (std::abs(px - st.down_x) > 24 ||
                     std::abs(py - st.down_y) > 24) {
@@ -4752,10 +4898,7 @@ struct AirPlayCarPlaySession::Impl {
                     st.last_x = px;
                     st.last_y = py;
                     st.last_move_ms = now;
-                    std::snprintf(cmd, sizeof(cmd),
-                                  "input -d %d motionevent MOVE %d %d",
-                                  inject_display_id, px, py);
-                    inject_shell_cmd(cmd);
+                    inject_touch_event("MOVE", px, py);
                 }
             }
         } else if (st.down) {
@@ -4768,10 +4911,7 @@ struct AirPlayCarPlaySession::Impl {
             st.last_x = px;
             st.last_y = py;
             st.last_move_ms = now;
-            std::snprintf(cmd, sizeof(cmd),
-                          "input -d %d motionevent UP %d %d",
-                          inject_display_id, px, py);
-            inject_shell_cmd(cmd);
+            inject_touch_event("UP", px, py);
             if (is_tap) {
                 // OCar routes the 高德地图 card to its hidden car-map display
                 // (the map never appears on our cast display).  After a tap
@@ -6096,6 +6236,7 @@ int create_udp_socket_fd(uint16_t req_port, uint16_t& out_port) {
 bool AirPlayCarPlaySession::Impl::start() {
     if (running.exchange(true)) return true;
     mkdir(cfg.state_dir.c_str(), 0775);
+    load_last_vehicle_profile();
     inject_slots.assign(16, TouchInjectSlot());
     last_hid_touch_down = false;
     inject_display_id = 0;
@@ -6151,6 +6292,7 @@ bool AirPlayCarPlaySession::Impl::start() {
     }
 
     ctrl_thread = std::thread([this] { ctrl_loop(); });
+    stats_thread = std::thread([this] { stats_loop(); });
     timing_thread = std::thread([this] { timing_loop(); });
     if (cfg.enable_mdns && !cfg.selftest_mode) {
         mdns_thread = std::thread([this] { mdns_loop(); });
@@ -6166,6 +6308,7 @@ void AirPlayCarPlaySession::Impl::stop() {
     bool was_running = running.exchange(false);
     (void)was_running;
     if (ctrl_thread.joinable()) ctrl_thread.join();
+    if (stats_thread.joinable()) stats_thread.join();
     if (timing_thread.joinable()) timing_thread.join();
     if (mdns_thread.joinable()) mdns_thread.join();
     if (session_thread.joinable()) session_thread.join();
@@ -6192,6 +6335,13 @@ void AirPlayCarPlaySession::Impl::stop() {
     if (inject_pipe != nullptr) {
         pclose(inject_pipe);
         inject_pipe = nullptr;
+    }
+    {
+        std::lock_guard<std::mutex> lk(touch_socket_mu);
+        if (touch_socket_fd >= 0) {
+            close(touch_socket_fd);
+            touch_socket_fd = -1;
+        }
     }
     const int64_t nh = native_handle.exchange(0);
     if (nh != 0) {

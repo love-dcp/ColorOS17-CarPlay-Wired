@@ -8,6 +8,7 @@ import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import android.os.Bundle;
 import android.view.Surface;
+import android.view.MotionEvent;
 
 import android.graphics.Color;
 import android.graphics.PixelFormat;
@@ -67,6 +68,14 @@ public final class OcarCastHost {
     private static volatile int castDpi = 128;
     private static final String AMAP_STOPPED_FLAG =
             "/data/local/tmp/carplay/ocar_stopped_for_amap";
+    private static final String TOUCH_PORT_FILE =
+            "/data/local/tmp/carplay/touch.port";
+    private static Object touchInputManager;
+    private static Method touchInjectMethod;
+    private static Method touchSetDisplayIdMethod;
+    private static long touchDownTime = 0;
+    private static boolean touchInjectorTried = false;
+    private static int touchInjectFailures = 0;
 
     private static void log(String s) {
         try {
@@ -329,6 +338,113 @@ public final class OcarCastHost {
         watcher.start();
     }
 
+    private static void startTouchServer(final int displayId) {
+        Thread th = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                java.net.ServerSocket ss = null;
+                try {
+                    ss = new java.net.ServerSocket(0, 8,
+                            java.net.InetAddress.getByName("127.0.0.1"));
+                    writeText(TOUCH_PORT_FILE, Integer.toString(ss.getLocalPort()));
+                    log("touch server port=" + ss.getLocalPort());
+                    while (true) {
+                        java.net.Socket s = ss.accept();
+                        try {
+                            BufferedReader br = new BufferedReader(
+                                    new InputStreamReader(s.getInputStream(),
+                                            "UTF-8"));
+                            String line;
+                            while ((line = br.readLine()) != null) {
+                                String[] p = line.trim().split(" +");
+                                if (p.length < 3) continue;
+                                int action;
+                                if ("DOWN".equals(p[0])) action = MotionEvent.ACTION_DOWN;
+                                else if ("MOVE".equals(p[0])) action = MotionEvent.ACTION_MOVE;
+                                else if ("UP".equals(p[0])) action = MotionEvent.ACTION_UP;
+                                else if ("CANCEL".equals(p[0])) action = MotionEvent.ACTION_CANCEL;
+                                else continue;
+                                float x = Float.parseFloat(p[1]);
+                                float y = Float.parseFloat(p[2]);
+                                injectTouchMotion(displayId, action, x, y,
+                                        p[0]);
+                            }
+                        } catch (Throwable t) {
+                            log("touch client: " + t);
+                        } finally {
+                            try { s.close(); } catch (Throwable ignored) {
+                            }
+                        }
+                    }
+                } catch (Throwable t) {
+                    log("touch server: " + t);
+                } finally {
+                    try { if (ss != null) ss.close(); } catch (Throwable ignored) {
+                    }
+                    try { new File(TOUCH_PORT_FILE).delete(); } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }, "ocar-touch");
+        th.setDaemon(true);
+        th.start();
+    }
+
+    private static void injectTouchMotion(int displayId, int action,
+                                          float x, float y, String actionName) {
+        boolean ok = false;
+        try {
+            synchronized (OcarCastHost.class) {
+                if (!touchInjectorTried) {
+                    touchInjectorTried = true;
+                    try {
+                        Class<?> im = Class.forName(
+                                "android.hardware.input.InputManager");
+                        Method gi = im.getMethod("getInstance");
+                        touchInputManager = gi.invoke(null);
+                        touchInjectMethod = im.getMethod("injectInputEvent",
+                                android.view.InputEvent.class, int.class);
+                        touchSetDisplayIdMethod = android.view.InputEvent.class
+                                .getMethod("setDisplayId", int.class);
+                        log("touch injector ready=" + (touchInputManager != null));
+                    } catch (Throwable t) {
+                        log("touch injector init failed: " + t);
+                    }
+                }
+            }
+            if (touchInputManager != null && touchInjectMethod != null &&
+                    touchSetDisplayIdMethod != null) {
+                long now = android.os.SystemClock.uptimeMillis();
+                synchronized (OcarCastHost.class) {
+                    if (action == MotionEvent.ACTION_DOWN ||
+                            action == MotionEvent.ACTION_CANCEL ||
+                            touchDownTime == 0) {
+                        touchDownTime = now;
+                    }
+                }
+                MotionEvent ev = MotionEvent.obtain(touchDownTime, now, action,
+                        x, y, 0);
+                try {
+                    touchSetDisplayIdMethod.invoke(ev, displayId);
+                    Object r = touchInjectMethod.invoke(touchInputManager, ev, 0);
+                    ok = Boolean.TRUE.equals(r);
+                } finally {
+                    ev.recycle();
+                }
+            }
+        } catch (Throwable t) {
+            if (touchInjectFailures++ < 5) log("touch inject failed: " + t);
+        }
+        if (!ok) {
+            if (touchInjectFailures++ < 5) {
+                log("touch inject fallback action=" + actionName +
+                        " x=" + x + " y=" + y);
+            }
+            runSh("input -d " + displayId + " motionevent " + actionName +
+                    " " + Math.round(x) + " " + Math.round(y));
+        }
+    }
+
     private static void cleanup() {
         try {
             runSh("am stopservice -n com.n.ocarhost/.OverlayService");
@@ -348,6 +464,7 @@ public final class OcarCastHost {
         try {
             new File(DISPLAY_FILE).delete();
             new File(PID_FILE).delete();
+            new File(TOUCH_PORT_FILE).delete();
         } catch (Throwable ignored) {
         }
     }
@@ -540,8 +657,32 @@ public final class OcarCastHost {
             fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT,
                     MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
             fmt.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
-            fmt.setInteger(MediaFormat.KEY_FRAME_RATE, 30);
+            fmt.setInteger(MediaFormat.KEY_FRAME_RATE, 60);
             fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+            // Low-latency H.264 profile for mirroring: no B-frames, CBR bit
+            // pacing, header on every sync frame, and repeat the last frame
+            // when the virtual display is static (avoids ~0.5 fps drops and
+            // head-unit watchdog timeouts).
+            try {
+                fmt.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
+                fmt.setInteger(MediaFormat.KEY_BITRATE_MODE,
+                        MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
+                fmt.setInteger(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER,
+                        500000);
+                fmt.setInteger(MediaFormat.KEY_OPERATING_RATE,
+                        Short.MAX_VALUE);
+                fmt.setInteger(MediaFormat.KEY_PRIORITY, 0);
+                fmt.setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1);
+            } catch (Throwable t) {
+                log("optional encoder params skipped: " + t);
+            }
+            try {
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    fmt.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
+                }
+            } catch (Throwable t) {
+                log("low-latency key skipped: " + t);
+            }
             codec = MediaCodec.createEncoderByType("video/avc");
             codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             Surface inputSurface = codec.createInputSurface();
@@ -586,6 +727,7 @@ public final class OcarCastHost {
             writeText(DISPLAY_FILE, Integer.toString(displayId));
             writeText(PID_FILE, Integer.toString(android.os.Process.myPid()));
             log("virtual display id=" + displayId);
+            startTouchServer(displayId);
 
             String call = "content call --uri "
                     + "content://com.oplus.ocar.OCarEntryProvider "
