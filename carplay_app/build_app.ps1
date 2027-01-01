@@ -13,6 +13,13 @@ $jar = 'C:\Program Files\Java\jdk-25.0.3\bin\jar.exe'
 Set-Location $app
 Remove-Item classes,dexout,assets,ui.jar,app-unsigned.apk,app-withdex.apk,app-aligned.apk,CarPlay-APP.apk,app.apk,res-compiled.zip -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory classes,dexout,assets | Out-Null
+New-Item -ItemType Directory (Join-Path $app 'assets\wallpapers') -Force | Out-Null
+Copy-Item (Join-Path $app 'carplay_wallpaper.jpg') (Join-Path $app 'assets\carplay_wallpaper.jpg') -Force
+Copy-Item (Join-Path $app 'wallpapers\*.jpg') (Join-Path $app 'assets\wallpapers') -Force
+New-Item -ItemType Directory (Join-Path $app 'assets\icons') -Force | Out-Null
+Copy-Item (Join-Path $app 'icons\*.png') (Join-Path $app 'assets\icons') -Force
+New-Item -ItemType Directory (Join-Path $app 'assets\sounds') -Force | Out-Null
+Copy-Item (Join-Path $app 'sounds\*.wav') (Join-Path $app 'assets\sounds') -Force
 
 # --- Bundle daemon + runtime files as APK assets ---------------------------
 Copy-Item (Join-Path $carplay 'bin\carplay_usb_daemon') (Join-Path $app 'assets\carplay_usb_daemon') -Force
@@ -22,13 +29,14 @@ Copy-Item (Join-Path $carplay 'scripts\start_carplay_wired.sh') (Join-Path $app 
 Copy-Item (Join-Path $carplay 'scripts\restore_oppo_usb.sh') (Join-Path $app 'assets\restore_oppo_usb.sh') -Force
 Copy-Item (Join-Path $carplay 'scripts\restore_phone_resolution.sh') (Join-Path $app 'assets\restore_phone_resolution.sh') -Force
 Copy-Item (Join-Path $app 'scripts\apk_session.sh') (Join-Path $app 'assets\apk_session.sh') -Force
+Copy-Item (Join-Path $app 'scripts\run_shell_helper.sh') (Join-Path $app 'assets\run_shell_helper.sh') -Force
 
 # --- Compile helper classes + main APK classes -----------------------------
 $helperSources = Get-ChildItem (Join-Path $ocar 'src') -Recurse -Filter *.java | ForEach-Object FullName
 $appSources = Get-ChildItem (Join-Path $app 'src') -Recurse -Filter *.java | ForEach-Object FullName
 $allSources = @($helperSources) + @($appSources)
 $ErrorActionPreference = 'Continue'
-& $javac -source 11 -target 11 -classpath $androidJar -d classes $allSources 2>&1 | Out-File (Join-Path $app 'javac.log') -Encoding utf8
+& $javac -source 11 -target 11 -Xlint:none -nowarn -classpath $androidJar -d classes $allSources 2>&1 | Out-File (Join-Path $app 'javac.log') -Encoding utf8
 $javacRc = $LASTEXITCODE
 $ErrorActionPreference = 'Stop'
 if ($javacRc -ne 0) {

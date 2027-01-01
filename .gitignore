@@ -1,5 +1,20 @@
 # build output
 bin/
+tools/
+temp_apk/
+carplay_app/assets/
+carplay_app/classes/
+carplay_app/dexout/
+carplay_app/app-classes.dex
+carplay_app/res-compiled.zip
+carplay_app/ui.jar
+ocarhost/classes/
+ocarhost/dexout/
+ocarhost/ui.jar
+carplay_ui/classes/
+carplay_ui/dexout/
+carplay_ui/ui.jar
+*.idsig
 
 # keys / identities (never commit)
 keys/
@@ -20,9 +35,12 @@ diplay/
 winplay_asar/
 *.apk
 *.so
+docs/CarPlay-Developer-Guide.pdf
+docs/CarPlay-Developer-Guide.txt
 
 # editor / OS
 .DS_Store
 Thumbs.db
 .vscode/
 .idea/
+.workbuddy-ai/

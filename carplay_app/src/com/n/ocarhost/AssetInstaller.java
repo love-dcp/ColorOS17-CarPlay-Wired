@@ -18,7 +18,8 @@ public final class AssetInstaller {
             "start_carplay_wired.sh",
             "restore_oppo_usb.sh",
             "restore_phone_resolution.sh",
-            "apk_session.sh"
+            "apk_session.sh",
+            "run_shell_helper.sh"
     };
 
     private AssetInstaller() {
@@ -53,7 +54,8 @@ public final class AssetInstaller {
                 .append("/start_carplay_wired.sh ").append(CARPLAY_DIR)
                 .append("/restore_oppo_usb.sh ").append(CARPLAY_DIR)
                 .append("/restore_phone_resolution.sh ").append(CARPLAY_DIR)
-                .append("/apk_session.sh; ");
+                .append("/apk_session.sh ").append(CARPLAY_DIR)
+                .append("/run_shell_helper.sh; ");
         cmd.append("chmod 644 ").append(CARPLAY_DIR).append("/ocarhost.dex; ");
         cmd.append("chmod 644 ").append(CARPLAY_DIR).append("/*.log 2>/dev/null; ");
         cmd.append("chmod 644 ").append(CARPLAY_DIR).append("/*.state 2>/dev/null; ");

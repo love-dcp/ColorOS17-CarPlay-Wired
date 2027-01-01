@@ -3,6 +3,7 @@ package com.n.ocarhost;
 import android.app.Activity;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -107,15 +108,28 @@ public class LogActivity extends Activity {
         root.addView(scroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        View bottomVeil = new View(this);
+        bottomVeil.setClickable(false);
+        bottomVeil.setFocusable(false);
+        bottomVeil.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0x000A0E18, 0xCC0A0E18, 0xF20A0E18}));
+        FrameLayout.LayoutParams veilLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(116));
+        veilLp.gravity = Gravity.BOTTOM;
+        root.addView(bottomVeil, veilLp);
+
         LiquidBottomBar bar = new LiquidBottomBar(this);
-        bar.setSelectedItem(1);
+        bar.setSelectedItem(3);
         bar.setOnItemSelectedListener(index -> {
             if (index == 0) {
                 startActivity(new android.content.Intent(this, MainActivity.class)
                         .addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP |
                                 android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP));
-            } else if (index == 2) {
+            } else if (index == 1) {
                 startActivity(new android.content.Intent(this, WirelessActivity.class));
+            } else if (index == 2) {
+                startActivity(new android.content.Intent(this, CarSystemActivity.class));
             }
         });
         FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(

@@ -203,6 +203,7 @@ static bool parse_usb_profile(const char* value, UsbProfile& out) {
 }
 
 static std::atomic<bool> g_carplay_reenum{false};
+static std::atomic<bool> g_auto_multi_config{false};
 // True after the CarPlay re-enumeration has completed: the head unit's
 // 0x53 query is then answered with the "CarPlay active" value (2) instead
 // of the initial "CarPlay supported, not active" value (1).
@@ -2943,42 +2944,81 @@ static int run_wireless_airplay_mode(const std::string& host, uint16_t port,
                                      const std::string& iface,
                                      const std::string& btmac) {
     install_signal_handlers();
-    AirPlaySessionConfig acfg;
-    acfg.state_dir = STATE_DIR;
-    acfg.ncm_ifname = iface;
-    acfg.bluetooth_mac = btmac;
-    acfg.target_host = host;
-    acfg.target_port = port;
-    acfg.enable_mdns = host.empty();
-    acfg.enable_discovery_probe = host.empty();
-    acfg.enable_screenrecord = true;
-    acfg.enable_touch_injection = true;
-    acfg.enable_iap2_event_link = true;
-    acfg.wait_for_ctrl_invite = false;
-    acfg.session_endpoint_file = std::string(STATE_DIR) + "/session_endpoint.txt";
-    acfg.logger = [](const std::string& line) {
-        log_msg("[AIRPLAY-WIFI] %s", line.c_str());
-    };
-    acfg.touch_observer = [](const TouchContact& c, int pw, int ph) {
-        log_msg("[TOUCH] slot=%d x=%.1f y=%.1f down=%d phone=%dx%d",
-                c.slot, c.x, c.y, c.down ? 1 : 0, pw, ph);
-    };
-    log_msg("wireless AirPlay mode: target=%s:%u iface=%s btmac=%s",
+    log_msg("wireless AirPlay mode: target=%s:%u iface=%s btmac=%s "
+            "socket_bind=iface qos=priority6 power_save=off",
             host.c_str(), (unsigned)port, iface.c_str(), btmac.c_str());
-    AirPlayCarPlaySession session(std::move(acfg));
-    if (!session.start()) {
-        log_msg("wireless AirPlay session start failed");
-        log_close();
-        return 1;
+    set_airplay_bind_iface(iface);
+    int policy_tick = 0;
+    int attempt = 0;
+    while (!g_terminate.load()) {
+        AirPlaySessionConfig acfg;
+        acfg.state_dir = STATE_DIR;
+        acfg.ncm_ifname = iface;
+        acfg.bluetooth_mac = btmac;
+        acfg.target_host = host;
+        acfg.target_port = port;
+        acfg.enable_mdns = host.empty();
+        acfg.enable_discovery_probe = host.empty();
+        acfg.enable_screenrecord = true;
+        acfg.enable_touch_injection = true;
+        acfg.enable_iap2_event_link = true;
+        acfg.wait_for_ctrl_invite = false;
+        acfg.session_endpoint_file =
+            std::string(STATE_DIR) + "/session_endpoint.txt";
+        acfg.logger = [](const std::string& line) {
+            log_msg("[AIRPLAY-WIFI] %s", line.c_str());
+        };
+        acfg.touch_observer = [](const TouchContact& c, int pw, int ph) {
+            log_msg("[TOUCH] slot=%d x=%.1f y=%.1f down=%d phone=%dx%d",
+                    c.slot, c.x, c.y, c.down ? 1 : 0, pw, ph);
+        };
+        log_msg("wireless state: stage=STARTING attempt=%d target=%s:%u",
+                attempt, host.c_str(), (unsigned)port);
+        AirPlayCarPlaySession session(std::move(acfg));
+        if (!session.start()) {
+            ++attempt;
+            int delay = 1 << (attempt > 3 ? 3 : (attempt - 1));
+            log_msg("wireless state: stage=CONNECT_FAILED attempt=%d "
+                    "backoff=%ds", attempt, delay);
+            for (int i = 0; i < delay * 5 && !g_terminate.load(); ++i) {
+                if (i % 10 == 0 && policy_tick++ % 1 == 0) {
+                    (void)system("iw dev wlan0 set power_save off "
+                                 ">/dev/null 2>&1");
+                }
+                usleep(200000);
+            }
+            continue;
+        }
+        attempt = 0;
+        log_msg("wireless state: stage=STREAMING ctrl_port=%u timing_port=%u",
+                (unsigned)session.local_ctrl_port(),
+                (unsigned)session.local_timing_port());
+        policy_tick = 0;
+        while (!g_terminate.load() && session.running()) {
+            // ColorOS re-enables Wi-Fi power save after association/doze;
+            // keep it off for the whole AirPlay session.
+            if (policy_tick++ % 10 == 0) {
+                (void)system("iw dev wlan0 set power_save off "
+                             ">/dev/null 2>&1");
+            }
+            usleep(200000);
+        }
+        session.stop();
+        if (g_terminate.load()) break;
+        ++attempt;
+        int delay = 1 << (attempt > 3 ? 3 : (attempt - 1));
+        log_msg("wireless state: stage=SESSION_END attempt=%d "
+                "next=RETRY backoff=%ds", attempt, delay);
+        for (int i = 0; i < delay * 5 && !g_terminate.load(); ++i) {
+            if (i % 10 == 0) {
+                (void)system("iw dev wlan0 set power_save off "
+                             ">/dev/null 2>&1");
+            }
+            usleep(200000);
+        }
     }
-    log_msg("wireless AirPlay session started ctrl_port=%u timing_port=%u",
-            (unsigned)session.local_ctrl_port(),
-            (unsigned)session.local_timing_port());
-    while (!g_terminate.load() && session.running()) {
-        usleep(200000);
-    }
-    session.stop();
-    log_msg("wireless AirPlay session stopped");
+    set_airplay_bind_iface("");
+    log_msg("wireless AirPlay daemon stopped");
     log_close();
     return 0;
 }
@@ -3280,6 +3320,28 @@ int main(int argc, char** argv) {
             "waiting for UDC bind / USB events");
 
     start_timer_thread();
+
+    // Real iPhones advertise the six-configuration Apple layout before the
+    // host's Apple USB service can list them.  Without this, Windows sees the
+    // initial two-interface config as RESTORE_MODE and WinPlay never receives
+    // a usbmux device record.  Re-enumerate shortly after the initial bind;
+    // the same layout is also used by the CarPlay 0x51 path.
+    if (g_usb_profile == UsbProfile::Iphone) {
+        g_auto_multi_config.store(true);
+        pthread_t auto_th;
+        if (pthread_create(&auto_th, nullptr,
+                           [](void*) -> void* {
+                               usleep(1500000);
+                               if (!g_stop.load()) {
+                                   log_msg("auto multi-config: scheduling "
+                                           "six-configuration Apple re-enum");
+                                   g_carplay_reenum.store(true);
+                               }
+                               return nullptr;
+                           }, nullptr) == 0) {
+            pthread_detach(auto_th);
+        }
+    }
 
     if (g_test_carplay_reenum) {
         pthread_t th;

@@ -49,6 +49,11 @@ public final class WirelessAirplayLauncher {
                     return;
                 }
                 String cmd = "P=/data/local/tmp/carplay; "
+                        + "iw dev wlan0 set power_save off 2>/dev/null; "
+                        + "cmd wifi set-scan-always-available disabled "
+                        + "2>/dev/null; "
+                        + "settings put global ble_scan_always_enabled 0 "
+                        + "2>/dev/null; "
                         + "if [ -f $P/wireless_daemon.pid ]; then "
                         + "kill $(cat $P/wireless_daemon.pid) 2>/dev/null; sleep 0.2; fi; "
                         + "nohup $P/carplay_usb_daemon --wireless-airplay " + target
@@ -75,7 +80,12 @@ public final class WirelessAirplayLauncher {
                 Shell.root("P=/data/local/tmp/carplay; "
                         + "if [ -f $P/wireless_daemon.pid ]; then "
                         + "kill $(cat $P/wireless_daemon.pid) 2>/dev/null; "
-                        + "rm -f $P/wireless_daemon.pid; fi", 8000);
+                        + "rm -f $P/wireless_daemon.pid; fi; "
+                        + "iw dev wlan0 set power_save on 2>/dev/null; "
+                        + "cmd wifi set-scan-always-available enabled "
+                        + "2>/dev/null; "
+                        + "settings put global ble_scan_always_enabled "
+                        + "1 2>/dev/null", 8000);
             }
         }, "wireless-airplay-stop").start();
     }

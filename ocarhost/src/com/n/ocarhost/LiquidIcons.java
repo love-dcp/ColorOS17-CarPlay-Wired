@@ -15,6 +15,7 @@ public final class LiquidIcons {
     public static final int BACK = 6;
     public static final int REFRESH = 7;
     public static final int PLAY = 8;
+    public static final int DASHBOARD = 9;
 
     private LiquidIcons() {
     }
@@ -108,6 +109,21 @@ public final class LiquidIcons {
                 path.lineTo(cx - s * 0.34f, cy + s * 0.52f);
                 path.close();
                 canvas.drawPath(path, p);
+                break;
+            }
+            case DASHBOARD: {
+                float cell = s * 0.42f;
+                float off = s * 0.27f;
+                float corner = cell * 0.28f;
+                for (int ix = -1; ix <= 1; ix += 2) {
+                    for (int iy = -1; iy <= 1; iy += 2) {
+                        float kx = cx + ix * off;
+                        float ky = cy + iy * off;
+                        RectF rf = new RectF(kx - cell * 0.5f, ky - cell * 0.5f,
+                                kx + cell * 0.5f, ky + cell * 0.5f);
+                        canvas.drawRoundRect(rf, corner, corner, p);
+                    }
+                }
                 break;
             }
             default:

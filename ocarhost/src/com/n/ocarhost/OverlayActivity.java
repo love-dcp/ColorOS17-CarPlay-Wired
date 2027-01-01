@@ -9,6 +9,10 @@ public class OverlayActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (getIntent() != null && getIntent().getBooleanExtra("pingOnly", false)) {
+            finish();
+            return;
+        }
         int displayId = getIntent() != null ? getIntent().getIntExtra("displayId", 0) : 0;
         Intent svc = new Intent(this, OverlayService.class);
         svc.putExtra("displayId", displayId);

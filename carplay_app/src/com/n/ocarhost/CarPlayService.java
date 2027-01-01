@@ -14,6 +14,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -22,6 +23,11 @@ import java.io.FileInputStream;
 public class CarPlayService extends Service {
     public static final String ACTION_START = "com.n.ocarhost.action.START";
     public static final String ACTION_STOP = "com.n.ocarhost.action.STOP";
+    public static final String ACTION_WIRELESS_HOLD =
+            "com.n.ocarhost.action.WIRELESS_HOLD";
+    public static final String ACTION_WIRELESS_RELEASE =
+            "com.n.ocarhost.action.WIRELESS_RELEASE";
+    private boolean wirelessHold = false;
 
     private static final String CHANNEL_ID = "carplay_session";
     private static final int NOTIF_ID = 0x0CA7;
@@ -47,6 +53,47 @@ public class CarPlayService extends Service {
     private long runningSince = 0;
     private long usbDisconnectedAt = 0;
     private boolean usbReceiverRegistered = false;
+    private PowerManager.WakeLock cpuWakeLock;
+    private final Runnable screenOffOverride = new Runnable() {
+        @Override
+        public void run() {
+            // The old workaround broadcast SCREEN_ON to OCar every second while
+            // the phone was locked.  With ALWAYS_UNLOCKED displays it is wrong:
+            // it kept the phone awake and fought the system lock state.
+        }
+    };
+    private void acquireSessionWakeLock() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            if (cpuWakeLock == null) {
+                if (pm != null) {
+                    cpuWakeLock = pm.newWakeLock(
+                            PowerManager.PARTIAL_WAKE_LOCK,
+                            "CarPlayWiredSessionCpu");
+                    cpuWakeLock.setReferenceCounted(false);
+                }
+            }
+            if (cpuWakeLock != null && !cpuWakeLock.isHeld()) cpuWakeLock.acquire();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void releaseSessionWakeLock() {
+        try {
+            handler.removeCallbacks(screenOffOverride);
+            if (cpuWakeLock != null && cpuWakeLock.isHeld()) cpuWakeLock.release();
+        } catch (Throwable ignored) {
+        }
+        try {
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    Shell.root("true", 3000);
+                }
+            }, "carplay-screen-restore").start();
+        } catch (Throwable ignored) {
+        }
+    }
     // Do not let the car's role-switch / USB re-enumeration (brief VBUS and
     // UDC disappearance at session start) look like a physical unplug.
     private static final long RUNNING_SETTLE_MS = 15000L;
@@ -256,6 +303,19 @@ public class CarPlayService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent != null ? intent.getAction() : null;
         startForeground(NOTIF_ID, buildNotification("CarPlay 准备中"));
+        if (ACTION_WIRELESS_HOLD.equals(action)) {
+            wirelessHold = true;
+            startForeground(NOTIF_ID, buildNotification("无线 CarPlay 会话保持中"));
+            return START_STICKY;
+        }
+        if (ACTION_WIRELESS_RELEASE.equals(action)) {
+            wirelessHold = false;
+            if (!requested && !stopping) {
+                stopForegroundCompat();
+                stopSelf();
+            }
+            return START_NOT_STICKY;
+        }
         if (ACTION_STOP.equals(action)) {
             beginStop();
         } else if (ACTION_START.equals(action)) {
@@ -277,6 +337,9 @@ public class CarPlayService extends Service {
     private void beginStart() {
         if (requested || stopping) return;
         requested = true;
+        acquireSessionWakeLock();
+        handler.removeCallbacks(screenOffOverride);
+        handler.postDelayed(screenOffOverride, 1000);
         preparing = true;
         startAt = System.currentTimeMillis();
         lastError = "";
@@ -305,6 +368,20 @@ public class CarPlayService extends Service {
                     preparing = false;
                     return;
                 }
+                Shell.root("am unfreeze --sticky com.oplus.ocar "
+                        + ">/dev/null 2>&1; "
+                        + "cmd deviceidle whitelist +com.oplus.ocar "
+                        + ">/dev/null 2>&1; "
+                        + "cmd deviceidle whitelist +com.n.ocarhost "
+                        + ">/dev/null 2>&1; "
+                        + "cmd deviceidle whitelist +com.autonavi.minimap "
+                        + ">/dev/null 2>&1; "
+                        + "cmd appops set com.oplus.ocar "
+                        + "RUN_ANY_IN_BACKGROUND allow "
+                        + ">/dev/null 2>&1; "
+                        + "cmd appops set com.n.ocarhost "
+                        + "RUN_ANY_IN_BACKGROUND allow "
+                        + ">/dev/null 2>&1");
                 Shell.root("rm -f " + STOP_FILE + " " + ERR_FILE + " "
                         + PAUSE_AUTO_FILE
                         + "; printf starting > " + STATE_FILE);
@@ -447,6 +524,7 @@ public class CarPlayService extends Service {
 
     @Override
     public void onDestroy() {
+        releaseSessionWakeLock();
         handler.removeCallbacks(autoStopRunnable);
         handler.removeCallbacks(poller);
         if (usbReceiverRegistered) {

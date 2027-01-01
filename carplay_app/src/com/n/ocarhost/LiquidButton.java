@@ -1,10 +1,10 @@
 package com.n.ocarhost;
 
-import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
+import android.graphics.Matrix;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -12,19 +12,20 @@ import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.os.Build;
+import android.view.Choreographer;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewOutlineProvider;
-import android.view.animation.DecelerateInterpolator;
-import android.view.animation.OvershootInterpolator;
 
 /** Interactive liquid-glass capsule button with press-scale and specular highlight. */
 public class LiquidButton extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint.FontMetrics fm = new Paint.FontMetrics();
     private final Path clip = new Path();
     private final RectF rect = new RectF();
     private final RectF outlineRect = new RectF();
+    private final Matrix matrix = new Matrix();
 
     private String label = "";
     private int iconKind = 0;
@@ -35,15 +36,47 @@ public class LiquidButton extends View {
     private float press = 0f;
     private float touchX = 0f;
     private float touchY = 0f;
-    private ValueAnimator pressAnim;
+    private int builtW = -1, builtH = -1;
+    private boolean shadersDirty = true;
+
+    private LinearGradient bgShader;
+    private LinearGradient tintShader;
+    private LinearGradient topShader;
+    private LinearGradient bottomShader;
+    private LinearGradient rimShader;
+    private RadialGradient glowShader;
+
+    private Choreographer choreographer;
+    private boolean attached = false;
+    private boolean animating = false;
+    private float animFrom, animTo;
+    private long animStartNs, animDurationNs;
+
+    private final Choreographer.FrameCallback frameCallback =
+            new Choreographer.FrameCallback() {
+                @Override
+                public void doFrame(long frameTimeNanos) {
+                    if (!attached || !animating) return;
+                    float p = Math.min(1f, (frameTimeNanos - animStartNs) /
+                            (float) Math.max(1L, animDurationNs));
+                    float eased = p * p * (3f - 2f * p);
+                    press = animFrom + (animTo - animFrom) * eased;
+                    invalidate();
+                    if (p < 1f) {
+                        choreographer.postFrameCallback(this);
+                    } else {
+                        press = animTo;
+                        animating = false;
+                    }
+                }
+            };
 
     public LiquidButton(Context context) {
         super(context);
         setClickable(true);
-        setFocusable(false);
+        setFocusable(true);
         setFocusableInTouchMode(false);
         textPaint.setTypeface(TypefaceHelper.medium());
-        setElevation(dp(10));
         setOutlineProvider(new ViewOutlineProvider() {
             @Override
             public void getOutline(View view, Outline outline) {
@@ -52,14 +85,71 @@ public class LiquidButton extends View {
                 outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), r);
             }
         });
-        if (Build.VERSION.SDK_INT >= 28) {
-            setOutlineSpotShadowColor(0x77000000);
-            setOutlineAmbientShadowColor(0x44000000);
-        }
     }
 
     private float dp(float v) {
         return v * getResources().getDisplayMetrics().density;
+    }
+
+    private void buildShaders(int w, int h) {
+        int a = isEnabled() ? colorA : Color.rgb(120, 128, 145);
+        int b = isEnabled() ? colorB : Color.rgb(82, 90, 108);
+        if (primary) {
+            int c0 = Color.argb(232, Color.red(a), Color.green(a), Color.blue(a));
+            int c1 = Color.argb(220, Color.red(b), Color.green(b), Color.blue(b));
+            bgShader = new LinearGradient(0f, 0f, w, h, new int[]{c0, c1},
+                    new float[]{0f, 1f}, Shader.TileMode.CLAMP);
+            tintShader = null;
+            topShader = new LinearGradient(0f, 0f, 0f, h * 0.55f,
+                    0x7AFFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP);
+            bottomShader = new LinearGradient(0f, h * 0.5f, 0f, h,
+                    0x00000000, 0x33000000, Shader.TileMode.CLAMP);
+        } else {
+            bgShader = new LinearGradient(0f, 0f, w, h,
+                    new int[]{0x4AFFFFFF, 0x1FFFFFFF, 0x12FFFFFF},
+                    new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP);
+            int ta = Color.argb(44, Color.red(a), Color.green(a), Color.blue(a));
+            int tb = Color.argb(10, Color.red(a), Color.green(a), Color.blue(a));
+            tintShader = new LinearGradient(0f, 0f, w, h,
+                    new int[]{ta, tb, Color.argb(0, Color.red(a),
+                            Color.green(a), Color.blue(a))},
+                    new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP);
+            topShader = new LinearGradient(0f, 0f, 0f, h * 0.45f,
+                    0x4AFFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP);
+            bottomShader = null;
+        }
+        rimShader = new LinearGradient(0f, 0f, w, h,
+                new int[]{0xAAFFFFFF, 0x38FFFFFF, 0x66FFFFFF},
+                new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP);
+        if (glowShader == null) {
+            glowShader = new RadialGradient(0f, 0f, 1f,
+                    new int[]{0xFFFFFFFF, 0x00FFFFFF},
+                    new float[]{0f, 1f}, Shader.TileMode.CLAMP);
+        }
+        builtW = w;
+        builtH = h;
+        shadersDirty = false;
+    }
+
+    @Override
+    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        if (w > 0 && h > 0) buildShaders(w, h);
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        attached = true;
+        choreographer = Choreographer.getInstance();
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        attached = false;
+        animating = false;
+        if (choreographer != null) choreographer.removeFrameCallback(frameCallback);
+        super.onDetachedFromWindow();
     }
 
     public void setLabel(String s) {
@@ -82,26 +172,32 @@ public class LiquidButton extends View {
         primary = true;
         colorA = a;
         colorB = b;
+        shadersDirty = true;
         invalidate();
     }
 
     public void setGlassStyle(int tint) {
         primary = false;
         colorA = tint;
+        shadersDirty = true;
         invalidate();
     }
 
     private void animatePress(float target, boolean release) {
-        if (pressAnim != null) pressAnim.cancel();
-        pressAnim = ValueAnimator.ofFloat(press, target);
-        pressAnim.setDuration(release ? 320 : 130);
-        pressAnim.setInterpolator(release ? new OvershootInterpolator(1.15f)
-                : new DecelerateInterpolator());
-        pressAnim.addUpdateListener(a -> {
-            press = (float) a.getAnimatedValue();
+        if (!attached) {
+            press = target;
             invalidate();
-        });
-        pressAnim.start();
+            return;
+        }
+        animFrom = press;
+        animTo = target;
+        animStartNs = System.nanoTime();
+        animDurationNs = release ? 320_000_000L : 130_000_000L;
+        animating = true;
+        if (choreographer != null) {
+            choreographer.removeFrameCallback(frameCallback);
+            choreographer.postFrameCallback(frameCallback);
+        }
     }
 
     @Override
@@ -143,6 +239,8 @@ public class LiquidButton extends View {
         int w = getWidth();
         int h = getHeight();
         if (w <= 0 || h <= 0) return;
+        if (shadersDirty || builtW != w || builtH != h) buildShaders(w, h);
+
         float scale = 1f - 0.045f * press;
         canvas.save();
         canvas.scale(scale, scale, w * 0.5f, h * 0.5f);
@@ -155,58 +253,50 @@ public class LiquidButton extends View {
         canvas.clipPath(clip);
 
         boolean enabled = isEnabled();
-        int alphaFactor = enabled ? 1 : 0.42f > 0 ? 1 : 1;
-        int a = enabled ? colorA : Color.rgb(120, 128, 145);
-        int b = enabled ? colorB : Color.rgb(82, 90, 108);
-
-        if (primary) {
-            int c0 = Color.argb(232, Color.red(a), Color.green(a), Color.blue(a));
-            int c1 = Color.argb(220, Color.red(b), Color.green(b), Color.blue(b));
-            paint.setShader(new LinearGradient(0, 0, w, h, new int[]{c0, c1},
-                    new float[]{0f, 1f}, Shader.TileMode.CLAMP));
+        paint.setStyle(Paint.Style.FILL);
+        paint.setAlpha(255);
+        paint.setShader(bgShader);
+        canvas.drawRect(0, 0, w, h, paint);
+        if (tintShader != null) {
+            paint.setShader(tintShader);
             canvas.drawRect(0, 0, w, h, paint);
-            paint.setShader(new LinearGradient(0, 0, 0, h * 0.55f,
-                    0x7AFFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP));
-            canvas.drawRect(0, 0, w, h * 0.55f, paint);
-            paint.setShader(new LinearGradient(0, h * 0.5f, 0, h,
-                    0x00000000, 0x33000000, Shader.TileMode.CLAMP));
+        }
+        paint.setShader(topShader);
+        canvas.drawRect(0, 0, w, h * 0.55f, paint);
+        if (bottomShader != null) {
+            paint.setShader(bottomShader);
             canvas.drawRect(0, h * 0.5f, w, h, paint);
-        } else {
-            paint.setShader(new LinearGradient(0, 0, w, h,
-                    new int[]{0x4AFFFFFF, 0x1FFFFFFF, 0x12FFFFFF},
-                    new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
-            canvas.drawRect(0, 0, w, h, paint);
-            int ta = Color.argb(44, Color.red(a), Color.green(a), Color.blue(a));
-            int tb = Color.argb(10, Color.red(a), Color.green(a), Color.blue(a));
-            paint.setShader(new LinearGradient(0, 0, w, h,
-                    new int[]{ta, tb, Color.argb(0, Color.red(a), Color.green(a), Color.blue(a))},
-                    new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
-            canvas.drawRect(0, 0, w, h, paint);
-            paint.setShader(new LinearGradient(0, 0, 0, h * 0.45f,
-                    0x4AFFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP));
-            canvas.drawRect(0, 0, w, h * 0.45f, paint);
         }
 
-        // Specular bloom follows the finger.
+        // Specular bloom follows the finger (unit shader + reused matrix).
         float sx = touchX > 0 ? touchX : w * 0.28f;
         float sy = touchY > 0 ? touchY : h * 0.15f;
-        int glow = (int) (50 + 95 * press);
-        paint.setShader(new RadialGradient(sx, sy, Math.max(w, h) * 0.55f,
-                new int[]{Color.argb(glow, 255, 255, 255), 0x00FFFFFF},
-                new float[]{0f, 1f}, Shader.TileMode.CLAMP));
-        canvas.drawCircle(sx, sy, Math.max(w, h) * 0.55f, paint);
+        int glowAlpha = (int) (50 + 95 * press);
+        float gr = Math.max(w, h) * 0.55f;
+        matrix.reset();
+        matrix.setScale(gr, gr);
+        matrix.postTranslate(sx, sy);
+        glowShader.setLocalMatrix(matrix);
+        paint.setShader(glowShader);
+        paint.setAlpha(glowAlpha);
+        canvas.drawCircle(sx, sy, gr, paint);
+        paint.setAlpha(255);
         canvas.restore();
 
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(dp(1.1f));
-        paint.setShader(new LinearGradient(0, 0, w, h,
-                new int[]{0xAAFFFFFF, 0x38FFFFFF, 0x66FFFFFF},
-                new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
+        paint.setShader(rimShader);
         canvas.drawRoundRect(0.6f, 0.6f, w - 0.6f, h - 0.6f, r, r, paint);
         paint.setStyle(Paint.Style.FILL);
         paint.setShader(null);
+        if (isFocused()) {
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(dp(2.2f));
+            paint.setColor(0xFF7AD7FF);
+            canvas.drawRoundRect(1.5f, 1.5f, w - 1.5f, h - 1.5f, r, r, paint);
+            paint.setStyle(Paint.Style.FILL);
+        }
 
-        // Label and optional leading icon.
         textPaint.setTextSize(textSizeSp * getResources().getDisplayMetrics().scaledDensity);
         textPaint.setColor(enabled ? 0xF2FFFFFF : 0x88FFFFFF);
         float tw = textPaint.measureText(label);
@@ -219,7 +309,7 @@ public class LiquidButton extends View {
                     iconSize * 0.94f, enabled ? 0xF2FFFFFF : 0x88FFFFFF, dp(1.9f));
             startX += iconSize + gap;
         }
-        Paint.FontMetrics fm = textPaint.getFontMetrics();
+        textPaint.getFontMetrics(fm);
         float baseline = h * 0.5f - (fm.ascent + fm.descent) * 0.5f;
         if (label.length() > 0) canvas.drawText(label, startX, baseline, textPaint);
         canvas.restore();

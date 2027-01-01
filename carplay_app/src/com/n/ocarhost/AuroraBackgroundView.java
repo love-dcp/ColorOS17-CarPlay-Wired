@@ -1,30 +1,46 @@
 package com.n.ocarhost;
 
-import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.RadialGradient;
 import android.graphics.Shader;
+import android.view.Choreographer;
 import android.view.View;
-import android.view.animation.LinearInterpolator;
 
-/** Deep aurora canvas that gives translucent glass surfaces something to refract. */
+/**
+ * Deep aurora canvas that gives translucent glass surfaces something to
+ * refract.  Choreographer drives the animation at display cadence capped to
+ * ~60 fps; all gradients, matrices and color arrays are allocated once and
+ * only their local matrices change per frame (zero allocation in onDraw).
+ */
 public class AuroraBackgroundView extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final long born = System.currentTimeMillis();
-    private ValueAnimator animator;
+    private final Matrix matrix = new Matrix();
+    private final RadialGradient[] blobShaders;
+    private final LinearGradient vignette;
+    private final float[] vignetteStops = new float[]{0f, 0.22f, 0.72f, 1f};
+    private final float[] blobStops = new float[]{0f, 0.42f, 1f};
+    private final long bornNanos = System.nanoTime();
+    private float timeSec = 0f;
+    private boolean attached = false;
+    private long lastVsyncNs = 0L;
+    private Choreographer choreographer;
 
     private static final class Blob {
-        float x, y, radius, ax, ay, phase, speed;
-        int color;
+        final float x, y, radius, ax, ay, phase, speed;
+        final int core, mid, edge;
         Blob(float x, float y, float radius, float ax, float ay,
              float phase, float speed, int color) {
             this.x = x; this.y = y; this.radius = radius;
             this.ax = ax; this.ay = ay; this.phase = phase;
-            this.speed = speed; this.color = color;
+            this.speed = speed;
+            this.core = Color.argb(205, Color.red(color), Color.green(color), Color.blue(color));
+            this.mid = Color.argb(96, Color.red(color), Color.green(color), Color.blue(color));
+            this.edge = Color.argb(0, Color.red(color), Color.green(color), Color.blue(color));
         }
     }
 
@@ -37,27 +53,51 @@ public class AuroraBackgroundView extends View {
             new Blob(0.90f, 0.86f, 0.42f, 0.06f, 0.07f, 2.4f, 0.50f, 0xFF00E0B8)
     };
 
+    private final Choreographer.FrameCallback frameCallback =
+            new Choreographer.FrameCallback() {
+                @Override
+                public void doFrame(long frameTimeNanos) {
+                    if (!attached) return;
+                    if (lastVsyncNs == 0L) lastVsyncNs = frameTimeNanos;
+                    if (frameTimeNanos - lastVsyncNs >= 16_000_000L) {
+                        lastVsyncNs = frameTimeNanos;
+                        timeSec = (frameTimeNanos - bornNanos) / 1_000_000_000f;
+                        invalidate();
+                    }
+                    if (choreographer != null) {
+                        choreographer.postFrameCallback(this);
+                    }
+                }
+            };
+
     public AuroraBackgroundView(Context context) {
         super(context);
-        setLayerType(LAYER_TYPE_HARDWARE, null);
+        blobShaders = new RadialGradient[blobs.length];
+        for (int i = 0; i < blobs.length; i++) {
+            Blob b = blobs[i];
+            blobShaders[i] = new RadialGradient(0f, 0f, 1f,
+                    new int[]{b.core, b.mid, b.edge}, blobStops,
+                    Shader.TileMode.CLAMP);
+        }
+        vignette = new LinearGradient(0f, 0f, 0f, 1f,
+                new int[]{0x66000000, 0x00000000, 0x22000000, 0xCC000000},
+                vignetteStops, Shader.TileMode.CLAMP);
     }
 
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
-        animator = ValueAnimator.ofFloat(0f, 1f);
-        animator.setDuration(18000);
-        animator.setRepeatCount(ValueAnimator.INFINITE);
-        animator.setInterpolator(new LinearInterpolator());
-        animator.addUpdateListener(a -> invalidate());
-        animator.start();
+        attached = true;
+        choreographer = Choreographer.getInstance();
+        lastVsyncNs = 0L;
+        choreographer.postFrameCallback(frameCallback);
     }
 
     @Override
     protected void onDetachedFromWindow() {
-        if (animator != null) {
-            animator.cancel();
-            animator = null;
+        attached = false;
+        if (choreographer != null) {
+            choreographer.removeFrameCallback(frameCallback);
         }
         super.onDetachedFromWindow();
     }
@@ -68,27 +108,25 @@ public class AuroraBackgroundView extends View {
         int h = getHeight();
         if (w <= 0 || h <= 0) return;
         canvas.drawColor(Color.rgb(4, 7, 14));
-        float t = (System.currentTimeMillis() - born) / 1000f;
+        float t = timeSec;
         float base = Math.min(w, h);
 
-        for (Blob b : blobs) {
+        for (int i = 0; i < blobs.length; i++) {
+            Blob b = blobs[i];
             float cx = w * b.x + (float) Math.sin(t * b.speed + b.phase) * w * b.ax;
             float cy = h * b.y + (float) Math.cos(t * b.speed * 0.83f + b.phase) * h * b.ay;
             float r = base * b.radius * (0.92f + 0.08f * (float) Math.sin(t * 0.21f + b.phase));
-            int c = b.color;
-            int core = Color.argb(205, Color.red(c), Color.green(c), Color.blue(c));
-            int mid = Color.argb(96, Color.red(c), Color.green(c), Color.blue(c));
-            int edge = Color.argb(0, Color.red(c), Color.green(c), Color.blue(c));
-            paint.setShader(new RadialGradient(cx, cy, r,
-                    new int[]{core, mid, edge},
-                    new float[]{0f, 0.42f, 1f}, Shader.TileMode.CLAMP));
+            matrix.setScale(r, r);
+            matrix.postTranslate(cx, cy);
+            blobShaders[i].setLocalMatrix(matrix);
+            paint.setShader(blobShaders[i]);
             canvas.drawCircle(cx, cy, r, paint);
         }
 
-        paint.setShader(new LinearGradient(0, 0, 0, h,
-                new int[]{0x66000000, 0x00000000, 0x22000000, 0xCC000000},
-                new float[]{0f, 0.22f, 0.72f, 1f}, Shader.TileMode.CLAMP));
-        canvas.drawRect(0, 0, w, h, paint);
+        matrix.setScale(1f, h);
+        vignette.setLocalMatrix(matrix);
+        paint.setShader(vignette);
+        canvas.drawRect(0f, 0f, w, h, paint);
         paint.setShader(null);
     }
 }

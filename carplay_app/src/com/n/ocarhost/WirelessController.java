@@ -58,6 +58,11 @@ public final class WirelessController {
     private Thread acceptThread;
     private Thread connectThread;
     private String bluetoothMac = "02:00:00:00:00:00";
+    private volatile String lastPeerAddress = "";
+
+    public String getLastPeerAddress() {
+        return lastPeerAddress;
+    }
 
     public WirelessController(Context context, Listener listener) {
         this.context = context.getApplicationContext();
@@ -155,6 +160,7 @@ public final class WirelessController {
             } catch (Throwable ignored) {
             }
             listener.onLog("接收端已连入 " + peer);
+            lastPeerAddress = peer;
             startSession(sock);
         }
         serverRunning = false;
@@ -172,6 +178,7 @@ public final class WirelessController {
         stop();
         stopped = false;
         final BluetoothDevice device = item.device;
+        lastPeerAddress = item.address;
         listener.onState("connecting");
         listener.onLog("正在连接 " + item.name + " (" + item.address + ")");
         connectThread = new Thread(new Runnable() {
@@ -203,6 +210,10 @@ public final class WirelessController {
 
     private void startSession(BluetoothSocket sock) {
         resolveBluetoothMac();
+        try {
+            if (adapter != null) adapter.cancelDiscovery();
+        } catch (Throwable ignored) {
+        }
         WirelessIap2Session.Listener sl = new WirelessIap2Session.Listener() {
             @Override
             public void onLog(String line) {

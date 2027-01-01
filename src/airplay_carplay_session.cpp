@@ -16,7 +16,10 @@
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <signal.h>
+#include <sched.h>
+#include <pthread.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -244,6 +247,20 @@ bool set_tcp_nodelay(int fd) {
     return setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)) == 0;
 }
 
+void tune_video_data_socket(int fd) {
+    int one = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    // 256 KB cap prevents multi-second kernel buffer bloat.
+    int sndbuf = 262144;
+    setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
+    // CS5/WMM Video priority on Wi-Fi; ignore errors on IPv6-only sockets.
+    int tos = 0xA0;
+    setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
+    // Best-effort for IPv6.
+    int tclass = 0xA0;
+    setsockopt(fd, IPPROTO_IPV6, IPV6_TCLASS, &tclass, sizeof(tclass));
+}
+
 bool send_all_timeout(int fd, const uint8_t* data, size_t len,
                       int timeout_ms = 2500) {
     size_t done = 0;
@@ -269,6 +286,77 @@ bool send_all_timeout(int fd, const uint8_t* data, size_t len,
         }
         if (n == 0) return false;
         done += static_cast<size_t>(n);
+    }
+    return true;
+}
+
+// Progress-aware TCP write for the video stream, modelled on HyperCar's
+// screen_write::with_progress: a slow receiver that still acknowledges bytes
+// must not lose the session.  Only two conditions end the write:
+//   - no TCP ACK progress for idle_ms (default 2 s), or
+//   - hard_ms total (default 8 s).
+// The old send_all_timeout(..., 1000) treated any 1 s receiver pause (Windows
+// decoder backpressure on WinPlay) as stream loss and tore the whole AirPlay
+// session down.
+static long tcp_acked_bytes(int fd) {
+    struct tcp_info ti;
+    socklen_t len = sizeof(ti);
+    memset(&ti, 0, sizeof(ti));
+    if (getsockopt(fd, IPPROTO_TCP, TCP_INFO, &ti, &len) == 0) {
+        return static_cast<long>(ti.tcpi_bytes_acked);
+    }
+    return -1;
+}
+
+bool send_all_progress(int fd, const uint8_t* data, size_t len,
+                       int idle_ms = 2000, int hard_ms = 8000) {
+    size_t done = 0;
+    const int64_t start = now_mono_ms();
+    int64_t last_progress = start;
+    long last_acked = tcp_acked_bytes(fd);
+    while (done < len) {
+        const int64_t now = now_mono_ms();
+        if (now - start >= hard_ms) {
+            errno = ETIMEDOUT;
+            return false;
+        }
+        const int64_t idle_left = idle_ms - (now - last_progress);
+        if (idle_left <= 0) {
+            errno = ETIMEDOUT;
+            return false;
+        }
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = POLLOUT;
+        pfd.revents = 0;
+        const int wait_ms = static_cast<int>(
+            idle_left < 500 ? idle_left : 500);
+        const int pr = poll(&pfd, 1, wait_ms);
+        // Sample ACK progress independently of POLLOUT: a zero-window peer
+        // still ACKs the bytes the kernel already delivered.
+        const long acked = tcp_acked_bytes(fd);
+        if (acked >= 0 && last_acked >= 0 && acked > last_acked) {
+            last_acked = acked;
+            last_progress = now_mono_ms();
+        }
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (pr == 0) continue;
+        const ssize_t n = send(fd, data + done, len - done,
+                               MSG_NOSIGNAL | MSG_DONTWAIT);
+        if (n > 0) {
+            done += static_cast<size_t>(n);
+            last_progress = now_mono_ms();
+        } else if (n < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) continue;
+            return false;
+        } else {
+            errno = EPIPE;
+            return false;
+        }
     }
     return true;
 }
@@ -314,6 +402,84 @@ bool read_until_headers(int fd, std::string& buf, int timeout_ms) {
     return false;
 }
 
+static std::string g_airplay_bind_iface;
+
+void apply_airplay_socket_policy(int fd, const std::string& iface) {
+    const std::string& dev = iface.empty() ? g_airplay_bind_iface : iface;
+    if (!dev.empty()) {
+        (void)setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, dev.c_str(),
+                         static_cast<socklen_t>(dev.size() + 1));
+    }
+#ifdef SO_PRIORITY
+    // Apple AirPlay marks its transport sockets for WMM/QoS; on Android the
+    // equivalent root capability is setting a high socket priority so Wi-Fi
+    // firmware puts RTSP/audio/video ahead of background traffic.
+    int prio = 6;
+    (void)setsockopt(fd, SOL_SOCKET, SO_PRIORITY, &prio, sizeof(prio));
+#endif
+}
+
+void impl_set_airplay_bind_iface(const std::string& iface) {
+    g_airplay_bind_iface = iface;
+}
+
+// Raise the daemon's critical threads above OCar/Amap and pin them to the
+// highest-frequency (big) CPU cluster when the kernel exposes cpufreq.
+void tune_current_thread(const char* tag) {
+    (void)setpriority(PRIO_PROCESS, 0, -10);
+    struct sched_param sp;
+    std::memset(&sp, 0, sizeof(sp));
+    sp.sched_priority = 10;
+    const int rt = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+    unsigned long long freq[64];
+    int cpus[64];
+    int n = 0;
+    for (int cpu = 0; cpu < 64; ++cpu) {
+        char path[128];
+        std::snprintf(path, sizeof(path),
+                      "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq",
+                      cpu);
+        FILE* f = fopen(path, "r");
+        if (!f) continue;
+        unsigned long long v = 0;
+        if (fscanf(f, "%llu", &v) == 1 && v > 0) {
+            freq[n] = v;
+            cpus[n] = cpu;
+            ++n;
+        }
+        fclose(f);
+    }
+    int bound = 0;
+    if (n > 0) {
+        // Pick up to four highest-frequency CPUs (the big cluster).
+        for (int i = 0; i < n; ++i) {
+            for (int j = i + 1; j < n; ++j) {
+                if (freq[j] > freq[i]) {
+                    unsigned long long tf = freq[i];
+                    freq[i] = freq[j];
+                    freq[j] = tf;
+                    int tc = cpus[i];
+                    cpus[i] = cpus[j];
+                    cpus[j] = tc;
+                }
+            }
+        }
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        int take = n < 4 ? n : 4;
+        for (int i = 0; i < take; ++i) CPU_SET(cpus[i], &set);
+        if (sched_setaffinity(0, sizeof(set), &set) == 0) bound = take;
+    }
+    static std::mutex tune_mu;
+    static bool logged = false;
+    std::lock_guard<std::mutex> lk(tune_mu);
+    if (!logged) {
+        logged = true;
+        fprintf(stderr, "[TUNE] %s nice=-10 sched_fifo_rc=%d big_cores=%d\n",
+                tag, rt, bound);
+    }
+}
+
 int connect_tcp_timeout(const std::string& host, uint16_t port,
                         int timeout_ms) {
     // Link-local IPv6 with explicit interface scope ("fe80::...%usb0"):
@@ -346,6 +512,7 @@ int connect_tcp_timeout(const std::string& host, uint16_t port,
                            static_cast<socklen_t>(scope.size() + 1)) < 0) {
                 // best effort: the oif ip rule also matches via sin6_scope_id
             }
+            apply_airplay_socket_policy(fd, scope);
             set_nonblocking(fd, true);
             int rc = connect(fd, reinterpret_cast<struct sockaddr*>(&sa),
                              sizeof(sa));
@@ -399,6 +566,7 @@ int connect_tcp_timeout(const std::string& host, uint16_t port,
         int fd = socket(ai->ai_family, ai->ai_socktype | SOCK_CLOEXEC,
                         ai->ai_protocol);
         if (fd < 0) continue;
+        apply_airplay_socket_policy(fd, "");
         set_nonblocking(fd, true);
         int rc = connect(fd, ai->ai_addr, ai->ai_addrlen);
         if (rc == 0) {
@@ -458,6 +626,7 @@ int connect_udp_timeout(const std::string& host, uint16_t port) {
                            static_cast<socklen_t>(scope.size() + 1)) < 0) {
                 // best effort; scope_id also set
             }
+            apply_airplay_socket_policy(fd, scope);
             if (connect(fd, reinterpret_cast<struct sockaddr*>(&sa),
                         sizeof(sa)) == 0) {
                 return fd;
@@ -485,6 +654,7 @@ int connect_udp_timeout(const std::string& host, uint16_t port) {
         int fd = socket(ai->ai_family, ai->ai_socktype | SOCK_CLOEXEC,
                         ai->ai_protocol);
         if (fd < 0) continue;
+        apply_airplay_socket_policy(fd, "");
         if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) {
             out_fd = fd;
             break;
@@ -499,6 +669,7 @@ int bind_udp_ephemeral(uint16_t& port_out) {
     port_out = 0;
     int fd = socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return -1;
+    apply_airplay_socket_policy(fd, "");
     struct sockaddr_in6 sa;
     std::memset(&sa, 0, sizeof(sa));
     sa.sin6_family = AF_INET6;
@@ -1004,6 +1175,10 @@ bool read_small_file(const std::string& path, std::string& out) {
 }
 
 }  // namespace
+void set_airplay_bind_iface(const std::string& iface) {
+    impl_set_airplay_bind_iface(iface);
+}
+
 
 // ---------------------------------------------------------------------------
 // FakeJniObject + FakeJniEnv
@@ -3188,6 +3363,104 @@ bool parse_info_display_size(const std::string& ev, int& w, int& h) {
     return w >= 64 && h >= 64 && w <= 4096 && h <= 4096;
 }
 
+
+struct AirPlayLayout {
+    int display_w = 0;
+    int display_h = 0;
+    int view_x = 0;
+    int view_y = 0;
+    int view_w = 0;
+    int view_h = 0;
+    int safe_x = 0;
+    int safe_y = 0;
+    int safe_w = 0;
+    int safe_h = 0;
+    float zoom_factor = 1.0f;
+    bool right_hand_flip = false;
+    bool rounded_corners = false;
+    bool has_view_area = false;
+};
+
+float json_opt_float_local(const std::string& j, const char* key, float def) {
+    const std::string k = std::string("\"") + key + "\"";
+    size_t p = j.find(k);
+    if (p == std::string::npos) return def;
+    p = j.find(':', p + k.size());
+    if (p == std::string::npos) return def;
+    char* end = nullptr;
+    const float v = strtof(j.c_str() + p + 1, &end);
+    return end == j.c_str() + p + 1 ? def : v;
+}
+
+bool json_opt_bool_local(const std::string& j, const char* key) {
+    const std::string k = std::string("\"") + key + "\"";
+    size_t p = j.find(k);
+    if (p == std::string::npos) return false;
+    p = j.find(':', p + k.size());
+    if (p == std::string::npos) return false;
+    while (++p < j.size() && (j[p] == ' ' || j[p] == '\t')) {}
+    if (p + 4 <= j.size() && j.compare(p, 4, "true") == 0) return true;
+    return p < j.size() && j[p] == '1';
+}
+
+AirPlayLayout parse_info_layout(const std::string& ev, int dw, int dh) {
+    AirPlayLayout L;
+    L.display_w = dw;
+    L.display_h = dh;
+    L.view_x = 0;
+    L.view_y = 0;
+    L.view_w = dw;
+    L.view_h = dh;
+    size_t va = ev.find("\"viewAreas\"");
+    if (va != std::string::npos) {
+        size_t ob = ev.find('{', va);
+        if (ob != std::string::npos) {
+            std::string area = ev.substr(ob, 1024);
+            int ox = json_opt_int(area, "originXPixels", 0);
+            int oy = json_opt_int(area, "originYPixels", 0);
+            int vw = json_opt_int(area, "widthPixels", 0);
+            int vh = json_opt_int(area, "heightPixels", 0);
+            if (vw >= 64 && vh >= 64) {
+                L.view_x = ox;
+                L.view_y = oy;
+                L.view_w = vw;
+                L.view_h = vh;
+                L.has_view_area = true;
+            }
+        }
+    }
+    size_t sa = ev.find("\"safeArea\"");
+    if (sa != std::string::npos) {
+        size_t ob = ev.find('{', sa);
+        if (ob != std::string::npos) {
+            std::string area = ev.substr(ob, 512);
+            int sx = json_opt_int(area, "originXPixels", 0);
+            int sy = json_opt_int(area, "originYPixels", 0);
+            int sw = json_opt_int(area, "widthPixels", 0);
+            int sh = json_opt_int(area, "heightPixels", 0);
+            if (sw >= 64 && sh >= 64) {
+                L.safe_x = sx;
+                L.safe_y = sy;
+                L.safe_w = sw;
+                L.safe_h = sh;
+            }
+        }
+    }
+    L.zoom_factor = json_opt_float_local(ev, "zoomFactor", 1.0f);
+    if (L.zoom_factor > 10.0f) L.zoom_factor /= 1000.0f;
+    if (L.zoom_factor < 0.5f || L.zoom_factor > 2.0f) L.zoom_factor = 1.0f;
+    L.right_hand_flip = json_opt_bool_local(ev, "rightHandDriveFlip");
+    L.rounded_corners = json_opt_bool_local(ev, "dashboardRoundedCorners");
+    if (L.rounded_corners && L.safe_w == 0) {
+        int inset = std::min(dw, dh) / 24;
+        L.safe_x = L.view_x + inset;
+        L.safe_y = L.view_y + inset;
+        L.safe_w = L.view_w - inset * 2;
+        L.safe_h = L.view_h - inset * 2;
+    }
+    return L;
+}
+
 // Replicates OCar ScreenUtils density fallback for a car display when the car
 // protocol did not provide an explicit screenDpi.  The known exact-resolution
 // table is in OCar ScreenUtils.<clinit>; other resolutions use the aspect /
@@ -3264,13 +3537,17 @@ struct AirPlayCarPlaySession::Impl {
     std::atomic<uint64_t> video_send_failures{0};
     std::atomic<uint64_t> video_dropped_oldest{0};
     std::atomic<int> video_queue_depth{0};
+    std::atomic<int> active_cast_fps{30};
+    std::atomic<int> touch_inject_ms{0};
+    std::atomic<int> frame_queue_ms{0};
+    std::atomic<int> ntp_proc_ms{0};
     std::atomic<bool> data_stream_lost{false};
     std::atomic<bool> data_sender_stop{false};
     struct QueuedVideoFrame {
-        std::vector<uint8_t> bytes;
+        std::vector<uint8_t> annexb;
+        int64_t pts_ns = 0;
+        int64_t enqueue_ms = 0;
         bool keyframe = false;
-        bool native_ok = false;
-        int opcode = 0;
     };
     std::mutex data_q_mu;
     std::condition_variable data_q_cv;
@@ -3279,7 +3556,7 @@ struct AirPlayCarPlaySession::Impl {
     // A few frames only: under Wi-Fi / head-unit backpressure keep latency
     // bounded by dropping the oldest queued frame (drop-oldest), never by
     // blocking the encoder/read thread.
-    static constexpr size_t kMaxVideoQueue = 4;
+    static constexpr size_t kMaxVideoQueue = 10;
     std::thread data_sender_thread;
     std::atomic<uint16_t> local_ctrl_port{0};
     std::atomic<uint16_t> local_timing_port{0};
@@ -3351,13 +3628,15 @@ struct AirPlayCarPlaySession::Impl {
                 ? ((bytes - last_bytes) * 8.0 / 1e6) / secs : 0.0;
             logf("stats: fps=%.1f mbps=%.2f frames_total=%d bytes_total=%llu "
                  "send_failures=%llu keepalives=%d feedbacks=%d queue=%d "
-                 "drops=%llu",
+                 "drops=%llu touchMs=%d queueMs=%d ntpMs=%d",
                  fps, mbps, frames,
                  static_cast<unsigned long long>(bytes),
                  static_cast<unsigned long long>(video_send_failures.load()),
                  keepalives_sent.load(), feedbacks_sent.load(),
                  video_queue_depth.load(),
-                 static_cast<unsigned long long>(video_dropped_oldest.load()));
+                 static_cast<unsigned long long>(video_dropped_oldest.load()),
+                 touch_inject_ms.load(), frame_queue_ms.load(),
+                 ntp_proc_ms.load());
             last_frames = frames;
             last_bytes = bytes;
             last_ms = now;
@@ -3379,6 +3658,8 @@ struct AirPlayCarPlaySession::Impl {
 
     FILE* inject_pipe = nullptr;
     int touch_socket_fd = -1;
+    int touch_sock_fd = -1;
+    int touch_sock_port = 0;
     std::mutex touch_socket_mu;
     static constexpr const char* kTouchPortFile =
         "/data/local/tmp/carplay/touch.port";
@@ -3398,8 +3679,13 @@ struct AirPlayCarPlaySession::Impl {
             cfg.canvas_height = static_cast<float>(h);
             cfg.phone_width = w;
             cfg.phone_height = h;
-            logf("vehicle profile: loaded last %s display=%dx%d bytes=%zu",
-                 path.c_str(), w, h, txt.size());
+            layout = parse_info_layout(txt, w, h);
+            logf("vehicle profile: loaded last %s display=%dx%d bytes=%zu "
+                 "layout=%d,%d %dx%d zoom=%.3f flip=%d rounded=%d",
+                 path.c_str(), w, h, txt.size(), layout.view_x,
+                 layout.view_y, layout.view_w, layout.view_h,
+                 layout.zoom_factor, layout.right_hand_flip ? 1 : 0,
+                 layout.rounded_corners ? 1 : 0);
         }
     }
 
@@ -3447,6 +3733,7 @@ struct AirPlayCarPlaySession::Impl {
         int64_t last_move_ms = 0;
     };
     std::vector<TouchInjectSlot> inject_slots;
+    AirPlayLayout layout;
     bool last_hid_touch_down = false;
     int inject_display_id = 0;
     static constexpr const char* kCastDisplayFile =
@@ -3463,6 +3750,7 @@ struct AirPlayCarPlaySession::Impl {
     int audio_candidate_stream_type = 100;
     bool audio_candidate_aac = false;
     bool audio_started_once = false;
+    int audio_latency_ms = 250;
 
     void stop_audio_sender() {
         audio_stop.store(true);
@@ -3474,6 +3762,7 @@ struct AirPlayCarPlaySession::Impl {
     void audio_loop(std::string host, int data_port, int control_port,
                     std::vector<uint8_t> key, int stream_type,
                     int sample_rate, bool aac) {
+        tune_current_thread("audio");
         auto& native = cardeck_airplay_native();
         int ufd = connect_udp_timeout(host, static_cast<uint16_t>(data_port));
         int cfd = control_port > 0
@@ -3501,10 +3790,16 @@ struct AirPlayCarPlaySession::Impl {
             return;
         }
         const int pfd = fileno(p);
+        const int wireless_redundancy =
+            cfg.ncm_ifname.rfind("wlan", 0) == 0 ? 2 : 0;
+        std::deque<std::vector<uint8_t>> redundancy_history;
+        uint64_t redundancy_sends = 0;
+        const int32_t ntp_epoch = ntp_epoch_anchor.load();
         logf("audio: sender started type=%d %s %dHz dataPort=%d controlPort=%d "
-             "key=%zuB",
+             "key=%zuB latencyMs=%d ntpAnchor=%d redundancy=%d",
              stream_type, aac ? "AAC-LC" : "PCM", sample_rate, data_port,
-             control_port, key.size());
+             control_port, key.size(), audio_latency_ms, ntp_epoch,
+             wireless_redundancy);
         int seq = 0;
         int timestamp = 0;
         int64_t nonce = 0;
@@ -3518,7 +3813,6 @@ struct AirPlayCarPlaySession::Impl {
         int64_t next_send_ns = 0;
         int packets = 0;
         int64_t last_log_ms = now_mono_ms();
-        const int32_t ntp_epoch = ntp_epoch_anchor.load();
         std::vector<uint8_t> payload;
         std::vector<uint8_t> wire;
         std::vector<uint8_t> sync_packet;
@@ -3588,6 +3882,25 @@ struct AirPlayCarPlaySession::Impl {
                     logf("audio: sent pkt#%d seq=%d ts=%d len=%zu", packets,
                          seq, timestamp, wire.size());
                 }
+                // RFC2198-style audio redundancy: resend the previous 1-2
+                // sealed packets on Wi-Fi.  A receiver jitter buffer drops the
+                // duplicate RTP sequence numbers, while a lost original is
+                // recovered within one packet interval (7-21 ms).
+                redundancy_history.push_back(wire);
+                while (redundancy_history.size() >
+                       static_cast<size_t>(wireless_redundancy + 1)) {
+                    redundancy_history.pop_front();
+                }
+                for (int r = 1; r <= wireless_redundancy &&
+                                r < static_cast<int>(redundancy_history.size());
+                     ++r) {
+                    const std::vector<uint8_t>& old =
+                        redundancy_history[redundancy_history.size() - 1 - r];
+                    if (!old.empty()) {
+                        (void)send(ufd, old.data(), old.size(), 0);
+                        ++redundancy_sends;
+                    }
+                }
             }
             ++packets;
             seq = (seq + 1) & 0xFFFF;
@@ -3608,6 +3921,11 @@ struct AirPlayCarPlaySession::Impl {
                         sync_packet) &&
                     !sync_packet.empty()) {
                     (void)send(cfd, sync_packet.data(), sync_packet.size(), 0);
+                    if (last_sync_ns == 0) {
+                        logf("audio: first sync seq=%d ts=%d ntpAnchor=%d "
+                             "uptimeNs=%lld", sync_seq, timestamp, ntp_epoch,
+                             static_cast<long long>(now_ns));
+                    }
                 }
                 sync_seq = (sync_seq + 1) & 0xFFFF;
                 last_sync_ns = now_ns;
@@ -3615,7 +3933,11 @@ struct AirPlayCarPlaySession::Impl {
             const int64_t now_ms = now_mono_ms();
             if (now_ms - last_log_ms >= 5000) {
                 last_log_ms = now_ms;
-                logf("audio: packets=%d seq=%d ts=%d", packets, seq, timestamp);
+                logf("audio: packets=%d seq=%d ts=%d latencyMs=%d "
+                     "redundancySends=%llu ntpAnchor=%d",
+                     packets, seq, timestamp, audio_latency_ms,
+                     static_cast<unsigned long long>(redundancy_sends),
+                     ntp_epoch);
             }
         }
         (void)system("pkill -f com.n.ocarhost.AudioCaptureHost "
@@ -4069,6 +4391,7 @@ struct AirPlayCarPlaySession::Impl {
                 return false;
             }
             set_tcp_nodelay(d);
+            tune_video_data_socket(d);
             data_stream_lost.store(false);
             clear_video_queue();
             {
@@ -4300,6 +4623,36 @@ struct AirPlayCarPlaySession::Impl {
                         cfg.phone_width = dw;
                         cfg.phone_height = dh;
                         logf("airplay: car display from /info = %dx%d", dw, dh);
+                    }
+                    AirPlayLayout nl = parse_info_layout(ev, dw, dh);
+                    const bool changed =
+                        nl.view_x != layout.view_x ||
+                        nl.view_y != layout.view_y ||
+                        nl.view_w != layout.view_w ||
+                        nl.view_h != layout.view_h ||
+                        nl.safe_x != layout.safe_x ||
+                        nl.safe_y != layout.safe_y ||
+                        nl.safe_w != layout.safe_w ||
+                        nl.safe_h != layout.safe_h ||
+                        nl.zoom_factor != layout.zoom_factor ||
+                        nl.right_hand_flip != layout.right_hand_flip ||
+                        nl.rounded_corners != layout.rounded_corners ||
+                        nl.display_w != layout.display_w ||
+                        nl.display_h != layout.display_h;
+                    layout = nl;
+                    if (changed) {
+                        logf("airplay: layout hot-update display=%dx%d "
+                             "viewArea=%d,%d %dx%d safe=%d,%d %dx%d "
+                             "zoom=%.3f flip=%d rounded=%d "
+                             "(no session restart)",
+                             layout.display_w, layout.display_h,
+                             layout.view_x, layout.view_y,
+                             layout.view_w, layout.view_h,
+                             layout.safe_x, layout.safe_y,
+                             layout.safe_w, layout.safe_h,
+                             layout.zoom_factor,
+                             layout.right_hand_flip ? 1 : 0,
+                             layout.rounded_corners ? 1 : 0);
                     }
                 }
                 save_vehicle_profile(ev, dw, dh);
@@ -4554,6 +4907,11 @@ struct AirPlayCarPlaySession::Impl {
                         plan = fallback;
                     }
                     audio_plan_json = plan;
+                    const int lat = json_opt_int(plan, "audioLatencyMs", 250);
+                    audio_latency_ms = (lat >= 0 && lat <= 2000) ? lat : 250;
+                    logf("audio: latency report audioLatencyMs=%d "
+                         "(same NTP anchor as video)",
+                         audio_latency_ms);
                     audio_plan_ready = true;
                 }
                 if (audio_plan_ready && !audio_plan_sent &&
@@ -4571,10 +4929,13 @@ struct AirPlayCarPlaySession::Impl {
                          ok ? 1 : 0, audio_plan_json.c_str());
                 }
             }
-            if ((!cfg.enable_screenrecord || hw_failed.load()) && dfd >= 0) {
+            if ((!cfg.enable_screenrecord ||
+                 (hw_failed.load() && !hw_config_sent.load())) &&
+                !data_stream_lost.load() && dfd >= 0) {
                 // Hardware screenrecord failed before sending any config:
                 // switch to the fallback stream once, with its own VideoConfig.
                 if (cfg.enable_screenrecord && hw_failed.load() &&
+                    !hw_config_sent.load() &&
                     !fallback_config_sent.exchange(true)) {
                     auto sps_pps = airplay_fallback_sps_pps_annexb();
                     auto config = build_config_packet(sps_pps);
@@ -4724,12 +5085,12 @@ struct AirPlayCarPlaySession::Impl {
     }
 
     static bool annexb_has_keyframe(const std::vector<uint8_t>& a) {
-        for (size_t i = 0; i + 4 < a.size(); ++i) {
+        for (size_t i = 0; i + 3 < a.size(); ++i) {
             if (a[i] == 0 && a[i + 1] == 0 && a[i + 2] == 1) {
                 size_t h = i + 3;
                 if (h < a.size() && (a[h] & 0x1f) == 5) return true;
-            } else if (i + 5 < a.size() && a[i + 2] == 0 &&
-                       a[i + 3] == 1) {
+            } else if (i + 4 < a.size() && a[i] == 0 && a[i + 1] == 0 &&
+                       a[i + 2] == 0 && a[i + 3] == 1) {
                 size_t h = i + 4;
                 if (h < a.size() && (a[h] & 0x1f) == 5) return true;
             }
@@ -4742,9 +5103,12 @@ struct AirPlayCarPlaySession::Impl {
         data_queue.clear();
         video_queue_depth.store(0);
         video_skip_until_keyframe = !reset_skip;
+        data_q_cv.notify_all();
     }
 
     void data_sender_loop() {
+        tune_current_thread("video-send");
+        int64_t last_sent_pts_ns = 0;
         while (!data_sender_stop.load()) {
             QueuedVideoFrame msg;
             {
@@ -4766,22 +5130,60 @@ struct AirPlayCarPlaySession::Impl {
                 fd = data_fd;
             }
             if (fd < 0) continue;
+            // Live frames from OcarCastHost are already VSync-paced by
+            // SurfaceFlinger/MediaCodec, so send each dequeued frame immediately to
+            // keep queue=0 and avoid clock-mismatch lag or slow-motion tails.
+            // Pack and seal only when this frame is actually about to be
+            // written.  The native screen sealer advances the ChaCha nonce
+            // stream for every call; sealing before queue drop would consume
+            // nonces for frames the receiver never sees and desynchronise all
+            // subsequent decryption (black screen).
+            auto& native = cardeck_airplay_native();
+            std::vector<uint8_t> packed;
+            if (native.loaded()) {
+                native.native_media_pack_nals(msg.annexb, packed);
+            }
+            if (packed.empty()) packed = airplay_builtin_pack_nals(msg.annexb);
+            if (packed.empty()) {
+                video_send_failures.fetch_add(1);
+                continue;
+            }
+            std::vector<uint8_t> sealed;
+            bool native_ok = false;
+            const int64_t nh = native_handle.load();
+            if (nh != 0 && native.loaded()) {
+                native_ok = native.native_screen_seal_frame(
+                    nh, packed, msg.pts_ns, ntp_epoch_anchor.load(), sealed);
+            }
+            if (!native_ok || sealed.size() < 128) {
+                auto hdr = airplay_build_screen_frame_header(
+                    0, static_cast<uint32_t>(packed.size()), ntp_now_u64(),
+                    static_cast<float>(cfg.screen_width),
+                    static_cast<float>(cfg.screen_height), 0);
+                sealed = hdr;
+                sealed.insert(sealed.end(), packed.begin(), packed.end());
+            }
             bool sent = false;
             int send_errno = 0;
             {
                 std::lock_guard<std::mutex> tx_lk(data_tx_mu);
-                sent = send_all_timeout(fd, msg.bytes.data(), msg.bytes.size(),
-                                        1000);
+                sent = send_all_progress(fd, sealed.data(), sealed.size(),
+                                         2000, 8000);
                 send_errno = sent ? 0 : errno;
             }
             if (sent) {
-                video_bytes_sent.fetch_add(msg.bytes.size());
+                const int64_t qms = now_mono_ms() - msg.enqueue_ms;
+                frame_queue_ms.store(static_cast<int>(qms < 0 ? 0 : qms));
+                last_sent_pts_ns = msg.pts_ns;
+                video_bytes_sent.fetch_add(sealed.size());
                 const int n = frames_sent.fetch_add(1) + 1;
-                if (n <= 3 || n % 120 == 0) {
-                    logf("airplay: video frame #%d sent (%zu bytes, opcode=%d, "
+                if (n <= 3) {
+                    logf("airplay: video frame #%d sent (%zu bytes, opcode=%u, "
                          "native=%d, key=%d, queued=%d)",
-                         n, msg.bytes.size(), msg.opcode, msg.native_ok ? 1 : 0,
-                         msg.keyframe ? 1 : 0, video_queue_depth.load());
+                         n, sealed.size(),
+                         sealed.size() > 4 ? sealed[4] : 0,
+                         native_ok ? 1 : 0, msg.keyframe ? 1 : 0,
+                         video_queue_depth.load());
                 }
             } else {
                 video_send_failures.fetch_add(1);
@@ -4790,7 +5192,7 @@ struct AirPlayCarPlaySession::Impl {
                     ++fail_logged;
                     logf("airplay: video frame send timeout/failed "
                          "(errno=%d %s, size=%zu, queued=%d) -> stream lost",
-                         send_errno, strerror(send_errno), msg.bytes.size(),
+                         send_errno, strerror(send_errno), sealed.size(),
                          video_queue_depth.load());
                 }
                 data_stream_lost.store(true);
@@ -4810,77 +5212,52 @@ struct AirPlayCarPlaySession::Impl {
     // pts_ns is CLOCK_MONOTONIC nanoseconds (encoder presentation timestamp);
     // the Rust session adds the fixed NTP epoch anchor internally.
     bool send_video_annexb(const std::vector<uint8_t>& annexb, int64_t pts_ns) {
-        auto& native = cardeck_airplay_native();
-        std::vector<uint8_t> packed;
-        if (native.loaded()) {
-            native.native_media_pack_nals(annexb, packed);
-        }
-        if (packed.empty()) packed = airplay_builtin_pack_nals(annexb);
-        if (packed.empty()) return false;
-        std::vector<uint8_t> sealed;
-        bool native_ok = false;
-        const int64_t nh = native_handle.load();
-        if (nh != 0 && native.loaded()) {
-            native_ok = native.native_screen_seal_frame(
-                nh, packed, pts_ns, ntp_epoch_anchor.load(), sealed);
-        }
-        if (!native_ok || sealed.size() < 128) {
-            auto hdr = airplay_build_screen_frame_header(
-                0, static_cast<uint32_t>(packed.size()), ntp_now_u64(),
-                static_cast<float>(cfg.screen_width),
-                static_cast<float>(cfg.screen_height), 0);
-            sealed = hdr;
-            sealed.insert(sealed.end(), packed.begin(), packed.end());
-        }
         {
             std::lock_guard<std::mutex> lk(data_mu);
             if (data_fd < 0) return false;
         }
         if (data_stream_lost.load()) return false;
         QueuedVideoFrame msg;
-        msg.bytes = std::move(sealed);
+        msg.annexb = annexb;
+        msg.pts_ns = pts_ns;
+        msg.enqueue_ms = now_mono_ms();
         msg.keyframe = annexb_has_keyframe(annexb);
-        msg.native_ok = native_ok;
-        msg.opcode = msg.bytes.size() > 4 ? msg.bytes[4] : 0;
         bool dropped = false;
         size_t depth_after = 0;
         uint64_t dropped_count = 0;
         {
-            std::lock_guard<std::mutex> lk(data_q_mu);
+            std::unique_lock<std::mutex> lk(data_q_mu);
             if (msg.keyframe) {
-                // A fresh IDR supersedes everything queued for the old
-                // reference chain; never drop the IDR to make room for a P.
-                if (!data_queue.empty()) {
-                    video_dropped_oldest.fetch_add(data_queue.size());
+                // Routine periodic IDRs stay ordered behind already queued
+                // P-frames so UI animations do not jump.  Only flush the old
+                // queue when backlogged or recovering from an error/config
+                // reset whose reference chain is no longer valid.
+                const bool flush_old =
+                    data_queue.size() >= 6 ||
+                    video_skip_until_keyframe;
+                if (flush_old && !data_queue.empty()) {
+                    dropped_count = data_queue.size();
+                    video_dropped_oldest.fetch_add(dropped_count);
+                    dropped = true;
+                    data_queue.clear();
                 }
-                data_queue.clear();
                 video_skip_until_keyframe = false;
                 data_queue.push_back(std::move(msg));
                 depth_after = data_queue.size();
                 video_queue_depth.store(static_cast<int>(depth_after));
-            } else if (video_skip_until_keyframe) {
-                dropped = true;
-                dropped_count = video_dropped_oldest.fetch_add(1) + 1;
-            } else if (data_queue.size() >= kMaxVideoQueue) {
-                dropped = true;
-                bool front_is_key = !data_queue.empty() &&
-                                    data_queue.front().keyframe;
-                if (front_is_key) {
-                    // Keep the queued IDR + its P chain; skip newer P frames
-                    // until the next IDR instead of sending broken references.
-                    dropped_count = video_dropped_oldest.fetch_add(1) + 1;
-                    video_skip_until_keyframe = true;
-                } else {
-                    // No IDR left in the queue: dropping a P would corrupt
-                    // every later P frame.  Flush and wait for an IDR.
-                    const uint64_t old = data_queue.size();
-                    data_queue.clear();
-                    video_dropped_oldest.fetch_add(old + 1);
-                    dropped_count = video_dropped_oldest.load();
-                    video_skip_until_keyframe = true;
-                    video_queue_depth.store(0);
-                }
             } else {
+                // Do NOT drop P-frames on queue pressure: any missing P frame
+                // corrupts every later P frame until the next IDR (WinPlay
+                // mosaic / half-old-half-new page).  Backpressure the helper
+                // pipe instead; the queue stays bounded at kMaxVideoQueue.
+                while (!data_stream_lost.load() &&
+                       !data_sender_stop.load() &&
+                       data_queue.size() >= kMaxVideoQueue) {
+                    data_q_cv.wait_for(lk, std::chrono::milliseconds(100));
+                }
+                if (data_stream_lost.load() || data_sender_stop.load()) {
+                    return false;
+                }
                 data_queue.push_back(std::move(msg));
                 depth_after = data_queue.size();
                 video_queue_depth.store(static_cast<int>(depth_after));
@@ -4956,66 +5333,207 @@ struct AirPlayCarPlaySession::Impl {
         }
     }
 
+    // Persistent loopback TCP touch client to OcarCastHost's in-process
+    // injector.  The helper writes its listening port to touch.port.
+    void close_touch_client() {
+        std::lock_guard<std::mutex> lk(touch_socket_mu);
+        if (touch_sock_fd >= 0) {
+            close(touch_sock_fd);
+            touch_sock_fd = -1;
+        }
+        touch_sock_port = 0;
+        if (touch_socket_fd >= 0) {
+            close(touch_socket_fd);
+            touch_socket_fd = -1;
+        }
+    }
+
+    bool send_touch_tcp(const char* action, int px, int py) {
+        if (!cfg.enable_touch_injection || cfg.selftest_mode) return false;
+        if (inject_display_id <= 0) return false;
+        int port = 0;
+        {
+            FILE* pf = fopen(kTouchPortFile, "r");
+            if (pf != nullptr) {
+                int v = 0;
+                if (fscanf(pf, "%d", &v) == 1) port = v;
+                fclose(pf);
+            }
+        }
+        if (port <= 0 || port > 65535) return false;
+        std::lock_guard<std::mutex> lk(touch_socket_mu);
+        if (touch_sock_fd >= 0 && touch_sock_port != port) {
+            close(touch_sock_fd);
+            touch_sock_fd = -1;
+            touch_sock_port = 0;
+        }
+        if (touch_sock_fd < 0) {
+            int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+            if (fd < 0) return false;
+            int one = 1;
+            setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+            struct timeval tv;
+            tv.tv_sec = 0;
+            tv.tv_usec = 200000;
+            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            struct sockaddr_in sa;
+            std::memset(&sa, 0, sizeof(sa));
+            sa.sin_family = AF_INET;
+            sa.sin_port = htons(static_cast<uint16_t>(port));
+            sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            set_nonblocking(fd, true);
+            int rc = connect(fd, reinterpret_cast<struct sockaddr*>(&sa),
+                             sizeof(sa));
+            if (rc != 0 && errno == EINPROGRESS) {
+                struct pollfd pfd;
+                pfd.fd = fd;
+                pfd.events = POLLOUT;
+                pfd.revents = 0;
+                int pr = poll(&pfd, 1, 200);
+                if (pr > 0) {
+                    int soerr = 0;
+                    socklen_t sl = sizeof(soerr);
+                    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &sl) == 0 &&
+                        soerr == 0) {
+                        rc = 0;
+                    }
+                }
+            }
+            set_nonblocking(fd, false);
+            if (rc != 0) {
+                close(fd);
+                return false;
+            }
+            touch_sock_fd = fd;
+            touch_sock_port = port;
+        }
+        char buf[64];
+        int n = std::snprintf(buf, sizeof(buf), "%s %d %d\n", action, px, py);
+        if (n <= 0 || n >= static_cast<int>(sizeof(buf))) return false;
+        size_t off = 0;
+        while (off < static_cast<size_t>(n)) {
+            ssize_t w = send(touch_sock_fd, buf + off,
+                             static_cast<size_t>(n) - off, MSG_NOSIGNAL);
+            if (w < 0) {
+                if (errno == EINTR) continue;
+                close(touch_sock_fd);
+                touch_sock_fd = -1;
+                touch_sock_port = 0;
+                return false;
+            }
+            if (w == 0) {
+                close(touch_sock_fd);
+                touch_sock_fd = -1;
+                touch_sock_port = 0;
+                return false;
+            }
+            off += static_cast<size_t>(w);
+        }
+        return true;
+    }
+
     // OcarCastHost runs in-process InputManager.injectInputEvent over a
     // loopback TCP helper socket; this avoids spawning /system/bin/input per
     // touch event (50-100 ms -> ~1-5 ms).  Falls back to the old shell pipe
     // when the helper has not opened its touch port yet.
+    void trigger_back_to_car(const char* why) {
+        const int did = inject_display_id;
+        if (did <= 0) return;
+        logf("airplay: back-to-car gesture (%s) display=%d", why, did);
+        std::thread([did]() {
+            char cmd[1536];
+            std::snprintf(
+                cmd, sizeof(cmd),
+                "input -d %d keyevent KEYCODE_BACK; sleep 0.3; "
+                "TOP=$(dumpsys activity activities | grep -A10 'Display #%d ' "
+                "| grep -m1 topResumedActivity); "
+                "echo \"$TOP\" | grep -q "
+                "'com.oplus.ocar/.launcher.OCarLauncherImprovedActivity' "
+                "&& exit 0; "
+                "echo \"$TOP\" | grep -q 'com.autonavi.minimap' && "
+                "am force-stop com.autonavi.minimap; "
+                "sleep 0.2; am start --display %d -n "
+                "com.oplus.ocar/.launcher.OCarLauncherImprovedActivity "
+                ">/dev/null 2>&1",
+                did, did, did);
+            (void)system(cmd);
+        }).detach();
+    }
+
     void inject_touch_event(const char* action, int px, int py) {
         if (!cfg.enable_touch_injection || cfg.selftest_mode) return;
         if (inject_display_id <= 0) return;
-        bool sent = false;
-        {
-            std::lock_guard<std::mutex> lk(touch_socket_mu);
-            if (touch_socket_fd < 0) {
-                int port = read_int_file(kTouchPortFile);
-                if (port > 0) {
-                    touch_socket_fd = connect_tcp_timeout(
-                        "127.0.0.1", static_cast<uint16_t>(port), 160);
-                }
-            }
-            if (touch_socket_fd >= 0) {
-                char line[64];
-                int n = std::snprintf(line, sizeof(line), "%s %d %d\n",
-                                      action, px, py);
-                sent = n > 0 && send_all_timeout(
-                    touch_socket_fd,
-                    reinterpret_cast<const uint8_t*>(line),
-                    static_cast<size_t>(n), 250);
-                if (!sent) {
-                    close(touch_socket_fd);
-                    touch_socket_fd = -1;
-                }
-            }
-        }
-        if (!sent) {
+        const int64_t t0 = now_mono_ms();
+        if (!send_touch_tcp(action, px, py)) {
             char cmd[96];
             std::snprintf(cmd, sizeof(cmd),
                           "input -d %d motionevent %s %d %d",
                           inject_display_id, action, px, py);
             inject_shell_cmd(cmd);
         }
+        const int64_t dt = now_mono_ms() - t0;
+        touch_inject_ms.store(static_cast<int>(dt < 0 ? 0 : dt));
+    }
+
+    void map_touch_to_display(float x, float y, int& px, int& py) const {
+        const int dw = layout.display_w > 0 ? layout.display_w :
+                       (cfg.phone_width > 0 ? cfg.phone_width : 1280);
+        const int dh = layout.display_h > 0 ? layout.display_h :
+                       (cfg.phone_height > 0 ? cfg.phone_height : 720);
+        const int vx0 = layout.view_w > 0 ? layout.view_x : 0;
+        const int vy0 = layout.view_h > 0 ? layout.view_y : 0;
+        const int vw = layout.view_w > 0 ? layout.view_w : dw;
+        const int vh = layout.view_h > 0 ? layout.view_h : dh;
+        float nx = x / static_cast<float>(dw);
+        float ny = y / static_cast<float>(dh);
+        if (nx < 0.0f) nx = 0.0f;
+        if (nx > 1.0f) nx = 1.0f;
+        if (ny < 0.0f) ny = 0.0f;
+        if (ny > 1.0f) ny = 1.0f;
+        float tx = vx0 + nx * vw;
+        float ty = vy0 + ny * vh;
+        // zoomFactor scales the rendered UI around the view-area centre.
+        const float z = layout.zoom_factor > 0.0f ? layout.zoom_factor : 1.0f;
+        if (std::fabs(z - 1.0f) > 0.001f) {
+            tx = vx0 + vw * 0.5f + (tx - (vx0 + vw * 0.5f)) * z;
+            ty = vy0 + vh * 0.5f + (ty - (vy0 + vh * 0.5f)) * z;
+        }
+        if (layout.right_hand_flip) {
+            tx = vx0 + vw - 1.0f - (tx - vx0);
+        }
+        // Avoid dashboard rounded corners / safeArea notches by clamping into
+        // the reported safe rectangle.
+        if (layout.safe_w > 0 && layout.safe_h > 0) {
+            const float minx = static_cast<float>(layout.safe_x);
+            const float miny = static_cast<float>(layout.safe_y);
+            const float maxx = static_cast<float>(layout.safe_x + layout.safe_w - 1);
+            const float maxy = static_cast<float>(layout.safe_y + layout.safe_h - 1);
+            if (tx < minx) tx = minx;
+            if (tx > maxx) tx = maxx;
+            if (ty < miny) ty = miny;
+            if (ty > maxy) ty = maxy;
+        }
+        px = static_cast<int>(std::lround(tx));
+        py = static_cast<int>(std::lround(ty));
+        const int maxx = layout.display_w > 0 ? layout.display_w - 1 : dw - 1;
+        const int maxy = layout.display_h > 0 ? layout.display_h - 1 : dh - 1;
+        if (px < 0) px = 0;
+        if (px > maxx) px = maxx;
+        if (py < 0) py = 0;
+        if (py > maxy) py = maxy;
     }
 
     void maybe_inject_touch(const TouchContact& c) {
         if (!cfg.enable_touch_injection || cfg.selftest_mode) return;
         if (inject_display_id <= 0) return;
-        float cw = cfg.canvas_width > 1.0f ? cfg.canvas_width : 1280.0f;
-        float ch = cfg.canvas_height > 1.0f ? cfg.canvas_height : 720.0f;
-        const int pw = cfg.phone_width > 0 ? cfg.phone_width : 1280;
-        const int ph = cfg.phone_height > 0 ? cfg.phone_height : 720;
-        int px = static_cast<int>(
-            std::lround((c.x / cw) * static_cast<float>(pw)));
-        int py = static_cast<int>(
-            std::lround((c.y / ch) * static_cast<float>(ph)));
-        if (px < 0) px = 0;
-        if (px >= pw) px = pw - 1;
-        if (py < 0) py = 0;
-        if (py >= ph) py = ph - 1;
+        int px = 0, py = 0;
+        map_touch_to_display(c.x, c.y, px, py);
         size_t slot = static_cast<size_t>(c.slot >= 0 ? c.slot : 0);
         if (slot >= inject_slots.size()) inject_slots.resize(slot + 1);
         auto& st = inject_slots[slot];
         const int64_t now = now_mono_ms();
-        char cmd[96];
+        const int64_t move_interval_ms = (touch_sock_fd >= 0) ? 16 : 100;
         if (c.down) {
             if (!st.down) {
                 st.down = true;
@@ -5031,12 +5549,11 @@ struct AirPlayCarPlaySession::Impl {
                     std::abs(py - st.down_y) > 24) {
                     st.moved = true;
                 }
-                if (now - st.last_move_ms >= 100 &&
+                if (now - st.last_move_ms >= move_interval_ms &&
                     (px != st.last_x || py != st.last_y)) {
-                    // input motionevent spawns an ART process (~100ms on this
-                    // phone), so coalesce moves to roughly 10Hz to keep the
-                    // drag stream responsive without building a huge shell
-                    // backlog.
+                    // In-process TCP injection handles ~60Hz coalescing;
+                    // the shell `input` fallback spawns an ART process
+                    // (~100ms), so keep it at ~10Hz to avoid backlog.
                     st.last_x = px;
                     st.last_y = py;
                     st.last_move_ms = now;
@@ -5069,9 +5586,33 @@ struct AirPlayCarPlaySession::Impl {
                     cfg.canvas_width > 1.0f ? cfg.canvas_width / 1024.0f : 1.0f;
                 const float amap_sy =
                     cfg.canvas_height > 1.0f ? cfg.canvas_height / 600.0f : 1.0f;
-                const bool amap_card_hit =
+                const bool car_1024_layout =
+                    cfg.screen_width == 1024 && cfg.screen_height == 600;
+                // Touch-friendly escape hatch for receivers (WinPlay) whose
+                // overlay back button is obscured.  On the 1024x600 car the
+                // phone-side overlay button at the same top-left corner is
+                // already the authoritative Back action; firing this too
+                // would double-send BACK / restart OCar.
+                if (!car_1024_layout &&
+                    ((tap_x <= 72 * amap_sx && tap_y <= 72 * amap_sy) ||
+                     (st.moved && st.down_x <= 48 * amap_sx &&
+                      px - st.down_x >= 90 * amap_sx))) {
+                    trigger_back_to_car("corner/edge");
+                }
+                const bool winplay_1920_layout =
+                    cfg.screen_width == 1920 && cfg.screen_height == 1080;
+                // WinPlay's OCar Car+ home renders the Amap card around
+                // (817,455) in the 1920x1080 UI; only an explicit tap on this
+                // card (or the 1024x600 car card) may pull Amap to the cast
+                // display.  Background Amap on another display must never
+                // hijack four-dot / Back taps again.
+                const bool winplay_amap_card_hit = winplay_1920_layout &&
+                    tap_x >= 680 && tap_x <= 990 &&
+                    tap_y >= 340 && tap_y <= 580;
+                const bool amap_card_hit = (car_1024_layout &&
                     tap_x >= 604 * amap_sx && tap_x <= 788 * amap_sx &&
-                    tap_y >= 265 * amap_sy && tap_y <= 446 * amap_sy;
+                    tap_y >= 265 * amap_sy && tap_y <= 446 * amap_sy) ||
+                    winplay_amap_card_hit;
                 if (inject_display_id > 0) {
                     const int did = inject_display_id;
                     const int card = amap_card_hit ? 1 : 0;
@@ -5084,9 +5625,7 @@ struct AirPlayCarPlaySession::Impl {
                             "topResumedActivity); echo \"$CAST\" | grep -q "
                             "'com.oplus.ocar/.launcher."
                             "OCarLauncherImprovedActivity' || exit 0; "
-                            "if [ \"%d\" = \"1\" ] || dumpsys activity activities | "
-                            "grep 'topResumedActivity' | grep -q "
-                            "'com.autonavi.minimap'; then "
+                            "if [ \"%d\" = \"1\" ]; then "
                             "am start --display %d -n "
                             "com.autonavi.minimap/com.autonavi.map.activity."
                             "UcarMapActivity >/dev/null 2>&1; sleep 0.4; "
@@ -5101,7 +5640,8 @@ struct AirPlayCarPlaySession::Impl {
                 // expects a real CarCast client and does nothing on the
                 // virtual cast display.  End this AirPlay session instead,
                 // which makes the head unit fall back to its own UI.
-                if (tap_x >= 52 * (cfg.canvas_width > 1.0f ? cfg.canvas_width / 1024.0f : 1.0f) &&
+                if (car_1024_layout &&
+                    tap_x >= 52 * (cfg.canvas_width > 1.0f ? cfg.canvas_width / 1024.0f : 1.0f) &&
                     tap_x <= 236 * (cfg.canvas_width > 1.0f ? cfg.canvas_width / 1024.0f : 1.0f) &&
                     tap_y >= 72 * (cfg.canvas_height > 1.0f ? cfg.canvas_height / 600.0f : 1.0f) &&
                     tap_y <= 253 * (cfg.canvas_height > 1.0f ? cfg.canvas_height / 600.0f : 1.0f) &&
@@ -5131,8 +5671,64 @@ struct AirPlayCarPlaySession::Impl {
     //    "uuid":"2","type":"hidSendReport"}}
     // uuid 2 on the Desay SV unit is its 5-byte touch device (TipSwitch +
     // u16le X + u16le Y, same layout as the HID self-test descriptor).
+    void inject_hid_key(const char* keycode) {
+        if (inject_display_id <= 0) {
+            inject_display_id = read_int_file(kCastDisplayFile);
+        }
+        if (inject_display_id <= 0) return;
+        char cmd[96];
+        std::snprintf(cmd, sizeof(cmd),
+                      "input -d %d keyevent %s",
+                      inject_display_id, keycode);
+        inject_shell_cmd(cmd);
+        logf("airplay: HID key %s display=%d", keycode, inject_display_id);
+    }
+
+    bool handle_hid_key_report(const std::vector<uint8_t>& report,
+                               const std::string& uuid) {
+        // 2a2a2a2b: CarPlay steering/mouse composite report:
+        // byte0 bit0=AC Home, bit1=AC Back, byte3=signed rotary wheel.
+        if (report.size() == 4 &&
+            (uuid == "2a2a2a2b" || uuid == "2")) {
+            const uint8_t buttons = report[0];
+            if (buttons & 0x01) inject_hid_key("KEYCODE_HOME");
+            if (buttons & 0x02) inject_hid_key("KEYCODE_BACK");
+            const int8_t wheel = static_cast<int8_t>(report[3]);
+            if (wheel > 0) {
+                inject_hid_key("KEYCODE_DPAD_RIGHT");
+            } else if (wheel < 0) {
+                inject_hid_key("KEYCODE_DPAD_LEFT");
+            }
+            return true;
+        }
+        // 2a2a2a2c / 2a2a2a2d: consumer / media-key device, 1-byte report.
+        if (report.size() == 1 &&
+            (uuid == "2a2a2a2c" || uuid == "2a2a2a2d")) {
+            const uint8_t v = report[0];
+            if (v == 0) return true;
+            switch (v) {
+                case 0xB0: inject_hid_key("KEYCODE_MEDIA_PLAY"); break;
+                case 0xB1: inject_hid_key("KEYCODE_MEDIA_PAUSE"); break;
+                case 0xCD: inject_hid_key("KEYCODE_MEDIA_PLAY_PAUSE"); break;
+                case 0xB5: inject_hid_key("KEYCODE_MEDIA_NEXT"); break;
+                case 0xB6: inject_hid_key("KEYCODE_MEDIA_PREVIOUS"); break;
+                case 0xB3: inject_hid_key("KEYCODE_VOICE_ASSIST"); break;
+                default:
+                    // Some car HID descriptors send a bitfield rather than
+                    // a usage code; decode the common consumer bits.
+                    if (v & 0x04) inject_hid_key("KEYCODE_MEDIA_PLAY_PAUSE");
+                    if (v & 0x08) inject_hid_key("KEYCODE_MEDIA_NEXT");
+                    if (v & 0x10) inject_hid_key("KEYCODE_MEDIA_PREVIOUS");
+                    break;
+            }
+            return true;
+        }
+        return false;
+    }
+
     void handle_hid_send_report(const std::vector<uint8_t>& report,
                                 const std::string& uuid) {
+        if (handle_hid_key_report(report, uuid)) return;
         if (report.size() == 5) {
             const bool down = (report[0] & 0x01) != 0;
             const int x = static_cast<int>(report[1]) |
@@ -5169,6 +5765,7 @@ struct AirPlayCarPlaySession::Impl {
             auto it = hid_descriptors.find(uuid);
             if (it != hid_descriptors.end()) desc = it->second;
         }
+        if (report.size() > 5 && report.size() != 12) return;
         if (desc.empty()) return;
         if (inject_display_id <= 0) {
             inject_display_id = read_int_file(kCastDisplayFile);
@@ -5284,7 +5881,7 @@ struct AirPlayCarPlaySession::Impl {
             if (n <= 0) continue;
             std::vector<uint8_t> req(buf, buf + n);
             std::vector<uint8_t> resp;
-        int64_t arrival = now_mono_ns();
+            int64_t arrival = now_mono_ns();
         int64_t transmit = now_mono_ns();
         int32_t epoch = static_cast<int32_t>(time(nullptr));
             auto& native = cardeck_airplay_native();
@@ -5296,6 +5893,9 @@ struct AirPlayCarPlaySession::Impl {
             }
             sendto(timing_fd, resp.data(), resp.size(), 0,
                    reinterpret_cast<struct sockaddr*>(&from), flen);
+            const int64_t ntp_dt_ms =
+                (now_mono_ns() - arrival) / 1000000LL;
+            ntp_proc_ms.store(static_cast<int>(ntp_dt_ms < 0 ? 0 : ntp_dt_ms));
             if (!timing_exchanged.exchange(true)) {
                 logf("timing exchange completed (%zu -> %zu bytes)", req.size(),
                      resp.size());
@@ -5915,6 +6515,7 @@ struct AirPlayCarPlaySession::Impl {
             return false;
         }
         set_tcp_nodelay(dfd);
+        tune_video_data_socket(dfd);
         data_stream_lost.store(false);
         clear_video_queue();
         {
@@ -6077,27 +6678,196 @@ struct AirPlayCarPlaySession::Impl {
         // launcher and every app it starts; its surface feeds a MediaCodec
         // H.264 encoder whose Annex-B output is this pipe.  The physical
         // display (and wm size/density) is left completely untouched.
+        tune_current_thread("video-read");
+        std::thread([this]() {
+            (void)system(
+                "cmd deviceidle whitelist +com.oplus.ocar "
+                ">/dev/null 2>&1; "
+                "cmd deviceidle whitelist +com.miui.carlink "
+                ">/dev/null 2>&1; "
+                "cmd deviceidle whitelist +com.n.ocarhost "
+                ">/dev/null 2>&1; "
+                "cmd activity set-inactive --user 0 com.oplus.ocar false "
+                ">/dev/null 2>&1; "
+                "am set-bg-restriction-level --user 0 com.oplus.ocar "
+                "unrestricted >/dev/null 2>&1; "
+                "am set-bg-restriction-level --user 0 com.miui.carlink "
+                "unrestricted >/dev/null 2>&1; "
+                "am set-bg-restriction-level --user 0 com.n.ocarhost "
+                "unrestricted >/dev/null 2>&1; "
+                "am set-standby-bucket --user 0 com.oplus.ocar active "
+                ">/dev/null 2>&1; "
+                "am set-standby-bucket --user 0 com.miui.carlink active "
+                ">/dev/null 2>&1");
+            while (running.load()) {
+                // Guard every OCar process (main + :connect + other
+                // sub-processes), not just the main process.  ColorOS froze
+                // com.oplus.ocar:connect while the main process stayed
+                // unfrozen; the previous loop only matched pidof
+                // com.oplus.ocar, so :connect was left frozen.  Also raise
+                // oom_score_adj so LMK does not kill the cast engine during
+                // long screen-off sessions.  The CarPlay virtual-display path
+                // is not a foreground CarLife session, so ColorOS sleep
+                // standby freezes it ~15-20 min after the main screen turns
+                // off; keep the host package unfrozen too.
+                (void)system(
+                    "am unfreeze --sticky com.oplus.ocar >/dev/null 2>&1; "
+                    "am unfreeze --sticky com.oplus.ocar:connect "
+                    ">/dev/null 2>&1; "
+                    "am unfreeze --sticky com.miui.carlink >/dev/null 2>&1; "
+                    "am unfreeze --sticky com.n.ocarhost >/dev/null 2>&1; "
+                    "for p in $(ps -A -o PID,NAME | "
+                    "grep -E 'com\\.oplus\\.ocar($|:)|com\\.miui\\.carlink($|:)' | "
+                    "awk '{print $1}'); do "
+                    "cg=$(sed -n 's/^0:://p' /proc/$p/cgroup 2>/dev/null); "
+                    "[ -n \"$cg\" ] && echo 0 > "
+                    "/sys/fs/cgroup$cg/cgroup.freeze 2>/dev/null; "
+                    "echo -1000 > /proc/$p/oom_score_adj 2>/dev/null; "
+                    "done >/dev/null 2>&1");
+                usleep(800000);
+            }
+        }).detach();
         inject_display_id = 0;
         const int cast_w = cfg.screen_width > 0 ? cfg.screen_width : 1024;
         const int cast_h = cfg.screen_height > 0 ? cfg.screen_height : 600;
         const int cast_dpi = car_ui_dpi_for(cast_w, cast_h);
-        // Resolution-based fallback when the head unit did not advertise an
-        // explicit encoder profile: small 1024x600 dashboards use 30 fps /
-        // 4 Mbps (lighter decode, steadier wireless), 720p+ uses 60 fps /
-        // 6 Mbps.  The same values are persisted in the vehicle profile.
+        // OCar's own connect engine (com.oplus.ocar:connect) runs
+        // ConnectionEngine$startProcessAliveChecker: when its connection state
+        // stays INIT for 6 minutes it calls System.exit(0).  In CarLife the
+        // engine reaches CONNECTED so this never fires; on the virtual-display
+        // CarPlay path the state stays INIT, so exactly 6:00 after :connect
+        // starts it exits -> the system tears down OCar's car display
+        // (mirage_car_display_removed) -> map/music killed and the cast UI
+        // destroyed -> video freezes (0 fps, only rare redraws).  The primary
+        // fix is the LSPosed module (xposed/ocarhook.apk): it forces
+        // ConnectionState.isCasting() to true for the alive-checker call site
+        // so :connect never exits and the cast is never torn down.  This
+        // watchdog stays as the fallback for devices without the module: watch
+        // for the missing process and re-run OCar's cast-mode entry point so
+        // the freeze self-heals as fast as possible.
+        bool skip_ocar_watchdog = false;
+        {
+            FILE* csf = fopen(
+                "/data/local/tmp/carplay/cast_source.conf", "r");
+            if (csf != nullptr) {
+                char cline[256];
+                while (fgets(cline, sizeof(cline), csf) != nullptr) {
+                    std::string l(cline);
+                    while (!l.empty() &&
+                           (l.back() == '\n' || l.back() == '\r' ||
+                            l.back() == ' ' || l.back() == '\t')) {
+                        l.pop_back();
+                    }
+                    if (l == "source=carwith" || l == "source=selfui") {
+                        skip_ocar_watchdog = true;
+                        break;
+                    }
+                }
+                fclose(csf);
+            }
+        }
+        if (!skip_ocar_watchdog) std::thread([this, cast_w, cast_h, cast_dpi]() {
+            int missing = 0;
+            bool seen_alive = false;
+            int64_t last_relaunch = 0;
+            while (running.load()) {
+                sleep_ms(1500);
+                if (!running.load() || !hardware_active.load()) break;
+                // dumpsys (not ps) so the check also works when the daemon
+                // runs as shell uid 2000, where /proc hides other uids' names.
+                const int rc = system(
+                    "dumpsys activity processes 2>/dev/null | "
+                    "grep -q 'com.oplus.ocar:connect'");
+                if (rc == 0) {
+                    seen_alive = true;
+                    missing = 0;
+                    continue;
+                }
+                // Never fire before the engine has been seen at least once:
+                // right after startup :connect takes a moment to spawn and a
+                // premature relaunch would just bounce OCar's cast UI.
+                if (!seen_alive) continue;
+                // Relaunch on the first miss (a stale dumpsys is harmless:
+                // OCar answers "Cast mode already running" and keeps casting),
+                // so the black/home window after an engine exit is ~1.5s
+                // instead of ~5s.
+                ++missing;
+                if (missing < 1) continue;
+                const int64_t now = now_mono_ms();
+                if (now - last_relaunch < 15000) continue;
+                const int did = read_int_file(
+                    "/data/local/tmp/carplay/ocar_cast_display_id");
+                if (did <= 0) continue;
+                last_relaunch = now;
+                char call[1024];
+                std::snprintf(call, sizeof(call),
+                    "content call --uri "
+                    "content://com.oplus.ocar.OCarEntryProvider "
+                    "--method startOCarLauncher "
+                    "--extra android.activity.launchDisplayId:i:%d "
+                    "--extra com.oplus.ocar.screenWidthPx:i:%d "
+                    "--extra com.oplus.ocar.screenHeightPx:i:%d "
+                    "--extra com.oplus.ocar.screenDpi:i:%d "
+                    "--extra com.oplus.ocar.screenZoomLevel:i:1",
+                    did, cast_w, cast_h, cast_dpi);
+                char cmd[1536];
+                std::snprintf(cmd, sizeof(cmd),
+                    "(if [ \"$(id -u)\" = 0 ]; then %s; "
+                    "else /system/bin/su 0 -c '%s'; fi) >/dev/null 2>&1",
+                    call, call);
+                const int launch_rc = system(cmd);
+                logf("ocar connect watchdog: :connect missing -> relaunch "
+                     "display=%d rc=%d", did, launch_rc);
+            }
+        }).detach();
+        // Resolution-based defaults tuned for sharp text and smooth UI
+        // animation: full HD uses 60 fps / 12 Mbps, 720p+ uses 60 fps /
+        // 10 Mbps, and smaller dashboards (e.g. 1024x600) use 60 fps /
+        // 6 Mbps.  An optional override file lets WinPlay or low-bandwidth
+        // receivers select e.g. fps=30 / bitrate=8000000 without rebuilding.
         const bool large_display = cast_w >= 1280 && cast_h >= 720;
-        const int cast_fps = large_display ? 60 : 30;
-        const int cast_bitrate = large_display ? 6000000 : 4000000;
+        const bool full_hd = cast_w >= 1920 && cast_h >= 1080;
+        int cast_fps = 60;
+        int cast_bitrate = full_hd ? 12000000
+                                   : (large_display ? 10000000 : 6000000);
+        {
+            FILE* pconf =
+                fopen("/data/local/tmp/carplay/video_profile.conf", "r");
+            if (pconf != nullptr) {
+                char line[256];
+                while (fgets(line, sizeof(line), pconf) != nullptr) {
+                    char* s = line;
+                    while (*s == ' ' || *s == '\t') ++s;
+                    if (strncmp(s, "fps=", 4) == 0) {
+                        const int v = atoi(s + 4);
+                        if (v >= 24 && v <= 60) cast_fps = v;
+                    } else if (strncmp(s, "bitrate=", 8) == 0) {
+                        const int v = atoi(s + 8);
+                        if (v >= 100000 && v <= 100000000) {
+                            cast_bitrate = v;
+                        }
+                    }
+                }
+                fclose(pconf);
+                logf("video profile override: fps=%d bitrate=%d",
+                     cast_fps, cast_bitrate);
+            }
+        }
+        active_cast_fps.store(cast_fps);
         std::string helper_cmd =
             "rm -f /data/local/tmp/carplay/ocar_cast_display_id "
-            "/data/local/tmp/carplay/ocar_cast.pid; "
+            "/data/local/tmp/carplay/ocar_cast.pid "
+            "/data/local/tmp/carplay/touch.port; "
+            "touch /data/local/tmp/carplay/ocarhost.log 2>/dev/null; "
+            "chown 2000:2000 /data/local/tmp/carplay/ocarhost.log 2>/dev/null; "
+            "/system/bin/su 2000 -c '"
             "CLASSPATH=/data/local/tmp/carplay/ocarhost.dex "
             "/system/bin/app_process /system/bin "
             "com.n.ocarhost.OcarCastHost " +
             std::to_string(cast_w) + " " + std::to_string(cast_h) + " " +
             std::to_string(cast_dpi) + " " + std::to_string(cast_bitrate) +
             " " + std::to_string(cast_fps) +
-            " 2>>/data/local/tmp/carplay/ocarhost.log";
+            "' 2>>/data/local/tmp/carplay/ocarhost.log";
         FILE* p = popen(helper_cmd.c_str(), "r");
         if (p == nullptr) {
             hw_failed.store(true);
@@ -6110,19 +6880,66 @@ struct AirPlayCarPlaySession::Impl {
             if (flags >= 0) fcntl(pfd, F_SETFL, flags | O_NONBLOCK);
         }
         hardware_active.store(true);
-        logf("ocar cast host pipe started (virtual display %dx%d dpi=%d)",
-             cast_w, cast_h, cast_dpi);
+        logf("ocar cast host pipe started (virtual display %dx%d dpi=%d "
+             "fps=%d bitrate=%d)",
+             cast_w, cast_h, cast_dpi, cast_fps, cast_bitrate);
         std::vector<uint8_t> accum;
+        bool hw_framing_detected = false;
+        bool hw_framed_ocf1 = false;
         std::vector<uint8_t> hw_sps;
         std::vector<uint8_t> hw_pps;
         std::vector<uint8_t> hw_idr;
+        uint64_t hw_last_nal_hash = 0;
+        size_t hw_last_nal_size = 0;
+        auto fnv1a64 = [](const std::vector<uint8_t>& data) -> uint64_t {
+            uint64_t h = 0xcbf29ce484222325ULL;
+            for (uint8_t b : data) {
+                h ^= static_cast<uint64_t>(b);
+                h *= 1099511628211ULL;
+            }
+            return h;
+        };
+        auto split_annexb_nals =
+            [](const std::vector<uint8_t>& data) {
+                std::vector<std::vector<uint8_t>> out;
+                size_t start = 0;
+                bool have = false;
+                for (size_t i = 0; i + 2 < data.size(); ++i) {
+                    size_t sl = 0;
+                    if (i + 3 < data.size() && data[i] == 0 &&
+                        data[i + 1] == 0 && data[i + 2] == 0 &&
+                        data[i + 3] == 1) {
+                        sl = 4;
+                    } else if (data[i] == 0 && data[i + 1] == 0 &&
+                               data[i + 2] == 1) {
+                        sl = 3;
+                    }
+                    if (sl == 0) continue;
+                    if (have && i > start) {
+                        out.emplace_back(data.begin() +
+                                             static_cast<ptrdiff_t>(start),
+                                         data.begin() +
+                                             static_cast<ptrdiff_t>(i));
+                    }
+                    start = i;
+                    have = true;
+                    i += sl - 1;
+                }
+                if (have && start < data.size()) {
+                    out.emplace_back(data.begin() +
+                                         static_cast<ptrdiff_t>(start),
+                                     data.end());
+                }
+                return out;
+            };
+        uint64_t hw_dup_skips = 0;
         int64_t hw_last_idr_ms = 0;
         int64_t hw_last_send_ms = 0;
         int hw_idr_repeats = 0;
         bool hw_config_done = false;
         bool hw_config_failed = false;
         bool hw_cfg_dirty = false;
-        uint8_t buf[4096];
+        uint8_t buf[65536];
         long long hw_bytes = 0;
         int hw_nals = 0;
         int64_t hw_last_status = now_mono_ms();
@@ -6134,6 +6951,252 @@ struct AirPlayCarPlaySession::Impl {
                 }
                 hw_bytes += n;
                 accum.insert(accum.end(), buf, buf + n);
+                if (!hw_framing_detected && accum.size() >= 4) {
+                    hw_framing_detected = true;
+                    if (accum[0] == 'O' && accum[1] == 'C' &&
+                        accum[2] == 'F' && accum[3] == '1') {
+                        hw_framed_ocf1 = true;
+                        logf("hardware video: OCF1 framed AU mode enabled");
+                    }
+                }
+                if (hw_framed_ocf1) {
+                    while (accum.size() >= 8) {
+                        if (!(accum[0] == 'O' && accum[1] == 'C' &&
+                              accum[2] == 'F' && accum[3] == '1')) {
+                            static const uint8_t kMagic[4] = {'O', 'C', 'F',
+                                                               '1'};
+                            auto mit = std::search(accum.begin(), accum.end(),
+                                                   kMagic, kMagic + 4);
+                            if (mit == accum.end()) {
+                                if (accum.size() > 3) {
+                                    accum.erase(accum.begin(),
+                                                accum.end() - 3);
+                                }
+                                break;
+                            }
+                            accum.erase(accum.begin(), mit);
+                            if (accum.size() < 8) break;
+                        }
+                        const uint32_t frame_len =
+                            (static_cast<uint32_t>(accum[4]) << 24) |
+                            (static_cast<uint32_t>(accum[5]) << 16) |
+                            (static_cast<uint32_t>(accum[6]) << 8) |
+                            static_cast<uint32_t>(accum[7]);
+                        if (frame_len == 0 ||
+                            frame_len > 8u * 1024u * 1024u) {
+                            accum.erase(accum.begin());
+                            continue;
+                        }
+                        if (accum.size() <
+                            8u + static_cast<size_t>(frame_len)) {
+                            break;
+                        }
+                        std::vector<uint8_t> au(
+                            accum.begin() + 8,
+                            accum.begin() + 8 +
+                                static_cast<ptrdiff_t>(frame_len));
+                        accum.erase(
+                            accum.begin(),
+                            accum.begin() + 8 +
+                                static_cast<ptrdiff_t>(frame_len));
+                        bool au_has_sps = false;
+                        bool au_has_pps = false;
+                        bool au_has_idr = false;
+                        bool au_has_vcl = false;
+                        for (const auto& nal : split_annexb_nals(au)) {
+                            size_t hp = 0;
+                            while (hp < nal.size() && nal[hp] == 0) ++hp;
+                            if (hp < nal.size() && nal[hp] == 1) ++hp;
+                            int nt = hp < nal.size() ? (nal[hp] & 0x1f) : 0;
+                            if (nt == 7) {
+                                au_has_sps = true;
+                                if (hw_config_done && hw_sps != nal) {
+                                    hw_cfg_dirty = true;
+                                    logf("hardware video: SPS changed -> "
+                                         "VideoConfig pending resend (%zuB)",
+                                         nal.size());
+                                }
+                                hw_sps = nal;
+                            } else if (nt == 8) {
+                                au_has_pps = true;
+                                if (hw_config_done && hw_pps != nal) {
+                                    hw_cfg_dirty = true;
+                                    logf("hardware video: PPS changed -> "
+                                         "VideoConfig pending resend (%zuB)",
+                                         nal.size());
+                                }
+                                hw_pps = nal;
+                            } else if (nt >= 1 && nt <= 5) {
+                                au_has_vcl = true;
+                                if (nt == 5) au_has_idr = true;
+                            }
+                        }
+                        if (!hw_config_done && !hw_config_failed) {
+                            if (!hw_sps.empty() && !hw_pps.empty()) {
+                                    std::vector<uint8_t> cfg_annexb;
+                                    cfg_annexb.insert(cfg_annexb.end(),
+                                                      hw_sps.begin(),
+                                                      hw_sps.end());
+                                    cfg_annexb.insert(cfg_annexb.end(),
+                                                      hw_pps.begin(),
+                                                      hw_pps.end());
+                                    auto config =
+                                        build_config_packet(cfg_annexb);
+                                    // Flush any fallback/P frames from the old
+                                    // config before sending the real avcC; the
+                                    // next valid IDR clears the skip state.
+                                    clear_video_queue(false);
+                                    int cfd = -1;
+                                    {
+                                        std::lock_guard<std::mutex> lk(data_mu);
+                                        cfd = data_fd;
+                                    }
+                                    bool cok = false;
+                                    if (cfd >= 0) {
+                                        std::lock_guard<std::mutex> tx_lk(
+                                            data_tx_mu);
+                                        cok = send_all_timeout(cfd,
+                                                               config.data(),
+                                                               config.size(),
+                                                               2000);
+                                    }
+                                    if (cok) {
+                                        hw_config_done = true;
+                                        hw_config_sent.store(true);
+                                        logf("hardware video: VideoConfig sent "
+                                             "(%zu bytes, SPS %zu PPS %zu "
+                                             "profile=0x%02x level=0x%02x)",
+                                             config.size(), hw_sps.size(),
+                                             hw_pps.size(),
+                                             hw_sps.size() > 5 ? hw_sps[5] : 0,
+                                             hw_sps.size() > 7 ? hw_sps[7] : 0);
+                                    } else {
+                                        hw_config_failed = true;
+                                        logf("hardware video: VideoConfig send "
+                                             "failed (errno=%d %s)",
+                                             errno, strerror(errno));
+                                    }
+                            } else if (au_has_vcl) {
+                                hw_config_failed = true;
+                                logf("hardware video: first VCL before "
+                                     "SPS/PPS (sps=%zu pps=%zu)",
+                                     hw_sps.size(), hw_pps.size());
+                            }
+                        }
+                        if (hw_config_done && hw_cfg_dirty) {
+                            hw_cfg_dirty = false;
+                            if (!hw_sps.empty() && !hw_pps.empty()) {
+                                    std::vector<uint8_t> cfg_annexb;
+                                    cfg_annexb.insert(cfg_annexb.end(),
+                                                      hw_sps.begin(),
+                                                      hw_sps.end());
+                                    cfg_annexb.insert(cfg_annexb.end(),
+                                                      hw_pps.begin(),
+                                                      hw_pps.end());
+                                    auto config =
+                                        build_config_packet(cfg_annexb);
+                                    // Drop queued frames that belong to the
+                                    // old SPS/PPS/profile before swapping.
+                                    clear_video_queue(false);
+                                    int cfd = -1;
+                                    {
+                                        std::lock_guard<std::mutex> lk(data_mu);
+                                        cfd = data_fd;
+                                    }
+                                    bool cok = false;
+                                    if (cfd >= 0) {
+                                        std::lock_guard<std::mutex> tx_lk(
+                                            data_tx_mu);
+                                        cok = send_all_timeout(cfd,
+                                                               config.data(),
+                                                               config.size(),
+                                                               2000);
+                                    }
+                                    if (cok) {
+                                        hw_config_done = true;
+                                        hw_config_sent.store(true);
+                                        hw_last_nal_hash = 0;
+                                        hw_last_nal_size = 0;
+                                        logf("hardware video: VideoConfig "
+                                             "re-sent after SPS/PPS change "
+                                             "(%zu bytes, SPS %zu PPS %zu "
+                                             "profile=0x%02x level=0x%02x)",
+                                             config.size(), hw_sps.size(),
+                                             hw_pps.size(),
+                                             hw_sps.size() > 5 ? hw_sps[5] : 0,
+                                             hw_sps.size() > 7 ? hw_sps[7] : 0);
+                                    } else {
+                                        hw_config_failed = true;
+                                        data_stream_lost.store(true);
+                                        logf("hardware video: VideoConfig "
+                                             "resend failed (errno=%d %s) -> "
+                                             "stream lost", errno,
+                                             strerror(errno));
+                                    }
+                            }
+                        }
+                        if (hw_config_done && au_has_vcl) {
+                            std::vector<uint8_t> send_au;
+                            if (au_has_idr &&
+                                !(au_has_sps && au_has_pps)) {
+                                send_au.reserve(hw_sps.size() +
+                                                hw_pps.size() + au.size());
+                                if (!au_has_sps) {
+                                    send_au.insert(send_au.end(),
+                                                   hw_sps.begin(),
+                                                   hw_sps.end());
+                                }
+                                if (!au_has_pps) {
+                                    send_au.insert(send_au.end(),
+                                                   hw_pps.begin(),
+                                                   hw_pps.end());
+                                }
+                                send_au.insert(send_au.end(), au.begin(),
+                                               au.end());
+                            } else {
+                                send_au = au;
+                            }
+                            if (au_has_idr) {
+                                hw_idr = au;
+                                hw_last_idr_ms = now_mono_ms();
+                                hw_idr_repeats = 0;
+                            }
+                            const uint64_t send_hash = fnv1a64(send_au);
+                            const size_t send_size = send_au.size();
+                            bool ok = true;
+                            const bool duplicate =
+                                hw_last_nal_size != 0 &&
+                                hw_last_nal_size == send_size &&
+                                hw_last_nal_hash == send_hash;
+                            if (duplicate) {
+                                ++hw_dup_skips;
+                                if (hw_dup_skips <= 3) {
+                                    logf("hardware screenrecord: skipped "
+                                         "identical repeated frame #%llu "
+                                         "(%zu bytes)",
+                                         static_cast<unsigned long long>(
+                                             hw_dup_skips),
+                                         send_size);
+                                }
+                            } else {
+                                hw_last_nal_hash = send_hash;
+                                hw_last_nal_size = send_size;
+                                ok = send_video_annexb(send_au, now_mono_ns());
+                                if (ok) hw_last_send_ms = now_mono_ms();
+                            }
+                            ++hw_nals;
+                            if (!duplicate && hw_nals <= 3) {
+                                logf("hardware screenrecord: nal #%d %s "
+                                     "(%zu bytes, type=%d, sent=%zu, "
+                                     "read total=%lld)",
+                                     hw_nals, ok ? "sent" : "send-failed",
+                                     au.size(), au_has_idr ? 5 : 1,
+                                     send_au.size(), hw_bytes);
+                            }
+                            if (!ok) hw_config_failed = true;
+                        }
+                    }
+                } else {
                 // Send complete NAL units delimited by the next start code.
                 size_t search = 0;
                 size_t last_start = 0;
@@ -6215,6 +7278,7 @@ struct AirPlayCarPlaySession::Impl {
                                     }
                                     if (cok) {
                                         hw_config_done = true;
+                                        hw_config_sent.store(true);
                                         logf("hardware video: VideoConfig sent "
                                              "(%zu bytes, SPS %zu PPS %zu "
                                              "profile=0x%02x level=0x%02x)",
@@ -6260,6 +7324,10 @@ struct AirPlayCarPlaySession::Impl {
                                                                2000);
                                     }
                                     if (cok) {
+                                        hw_config_done = true;
+                                        hw_config_sent.store(true);
+                                        hw_last_nal_hash = 0;
+                                        hw_last_nal_size = 0;
                                         logf("hardware video: VideoConfig "
                                              "re-sent after SPS/PPS change "
                                              "(%zu bytes, SPS %zu PPS %zu "
@@ -6296,11 +7364,37 @@ struct AirPlayCarPlaySession::Impl {
                                     send_nal.insert(send_nal.end(), nal.begin(),
                                                     nal.end());
                                 }
-                                const bool ok = send_video_annexb(
-                                    send_nal, now_mono_ns());
-                                if (ok) hw_last_send_ms = now_mono_ms();
+                                const uint64_t send_hash = fnv1a64(send_nal);
+                                const size_t send_size = send_nal.size();
+                                bool ok = true;
+                                const bool duplicate =
+                                    hw_last_nal_size != 0 &&
+                                    hw_last_nal_size == send_size &&
+                                    hw_last_nal_hash == send_hash;
+                                if (duplicate) {
+                                    // KEY_REPEAT_PREVIOUS_FRAME_AFTER repeats
+                                    // the last encoded buffer verbatim.  It
+                                    // must not be re-encrypted/re-sent as a
+                                    // fresh IDR (huge bandwidth bursts and
+                                    // WinPlay decoder backpressure).
+                                    ++hw_dup_skips;
+                                    if (hw_dup_skips <= 3) {
+                                        logf("hardware screenrecord: skipped "
+                                             "identical repeated frame #%llu "
+                                             "(%zu bytes)",
+                                             static_cast<unsigned long long>(
+                                                 hw_dup_skips),
+                                             send_size);
+                                    }
+                                } else {
+                                    hw_last_nal_hash = send_hash;
+                                    hw_last_nal_size = send_size;
+                                    ok = send_video_annexb(send_nal,
+                                                           now_mono_ns());
+                                    if (ok) hw_last_send_ms = now_mono_ms();
+                                }
                                 ++hw_nals;
-                                if (hw_nals <= 3 || hw_nals % 120 == 0) {
+                                if (!duplicate && hw_nals <= 3) {
                                     logf("hardware screenrecord: nal #%d %s "
                                          "(%zu bytes, type=%d, sent=%zu, "
                                          "read total=%lld)",
@@ -6322,14 +7416,16 @@ struct AirPlayCarPlaySession::Impl {
                                     static_cast<ptrdiff_t>(last_start));
                 }
                 if (accum.size() > 1024 * 1024) accum.clear();
+                }
                 const int64_t hw_now = now_mono_ms();
                 if (hw_now - hw_last_status >= 2000) {
                     hw_last_status = hw_now;
                     logf("hardware video: read=%lld accum=%zu nal=%d sps=%zu "
-                         "pps=%zu cfg=%d failed=%d",
+                         "pps=%zu cfg=%d failed=%d dups=%llu",
                          hw_bytes, accum.size(), hw_nals, hw_sps.size(),
                          hw_pps.size(), hw_config_done ? 1 : 0,
-                         hw_config_failed ? 1 : 0);
+                         hw_config_failed ? 1 : 0,
+                         static_cast<unsigned long long>(hw_dup_skips));
                 }
             } else if (n == 0) {
                 break;
@@ -6338,7 +7434,15 @@ struct AirPlayCarPlaySession::Impl {
                     errno != EINTR) {
                     break;
                 }
-                sleep_ms(10);
+                if (pfd >= 0) {
+                    struct pollfd hw_pollfd;
+                    hw_pollfd.fd = pfd;
+                    hw_pollfd.events = POLLIN;
+                    hw_pollfd.revents = 0;
+                    (void)poll(&hw_pollfd, 1, 5);
+                } else {
+                    sleep_ms(2);
+                }
             }
         }
         hardware_active.store(false);
@@ -6348,6 +7452,7 @@ struct AirPlayCarPlaySession::Impl {
         (void)system("pkill -f com.n.ocarhost.OcarCastHost "
                      ">/dev/null 2>&1");
         pclose(p);
+        close_touch_client();
         inject_display_id = 0;
         logf("ocar cast host pipe stopped (read=%lld nal=%d cfg=%d "
              "failed=%d)", hw_bytes, hw_nals, hw_config_done ? 1 : 0,
@@ -6562,13 +7667,7 @@ void AirPlayCarPlaySession::Impl::stop() {
         pclose(inject_pipe);
         inject_pipe = nullptr;
     }
-    {
-        std::lock_guard<std::mutex> lk(touch_socket_mu);
-        if (touch_socket_fd >= 0) {
-            close(touch_socket_fd);
-            touch_socket_fd = -1;
-        }
-    }
+    close_touch_client();
     const int64_t nh = native_handle.exchange(0);
     if (nh != 0) {
         auto& native = cardeck_airplay_native();

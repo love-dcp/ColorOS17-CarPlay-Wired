@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OCarCastHook</string>
+    <string name="desc">阻止 OCar 连接引擎 6 分钟自杀，CarPlay 投屏不再闪回主页</string>
+    <string-array name="xposedscope">
+        <item>com.oplus.ocar</item>
+    </string-array>
+</resources>

@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -26,9 +27,13 @@ public class MainActivity extends Activity {
     private StatusOrbView orb;
     private TextView stateView;
     private TextView detailView;
+    private TextView subView;
     private TextView rootView;
     private TextView rootValue;
+    private TextView canvasValue;
     private TextView logView;
+    private CarSourceSelectorView sourceSelector;
+    private String activeSource;
     private LiquidButton primaryBtn;
     private LiquidBottomBar bottomBar;
 
@@ -84,6 +89,16 @@ public class MainActivity extends Activity {
         return r;
     }
 
+    private String readVersionTag() {
+        try {
+            String vn = getPackageManager()
+                    .getPackageInfo(getPackageName(), 0).versionName;
+            if (vn != null && vn.length() > 0) return "V" + vn;
+        } catch (Throwable ignored) {
+        }
+        return "V2.1.28";
+    }
+
     private LinearLayout buildContent() {
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -93,17 +108,36 @@ public class MainActivity extends Activity {
         tiny.setLetterSpacing(0.18f);
         content.addView(tiny);
 
+        LinearLayout headerRow = new LinearLayout(this);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = text("CarPlay 直连", 32f, 0xF5FFFFFF, true);
+        headerRow.addView(title);
+
+        TextView versionBadge = text(readVersionTag(), 12f, 0xE6FFFFFF, true);
+        versionBadge.setPadding(dp(9), dp(3), dp(9), dp(3));
+        GradientDrawable badgeBg = new GradientDrawable();
+        badgeBg.setShape(GradientDrawable.RECTANGLE);
+        badgeBg.setCornerRadius(dp(999));
+        badgeBg.setColor(0x1FFFFFFF);
+        badgeBg.setStroke(Math.max(1, dp(0.8f)), 0x40FFFFFF);
+        versionBadge.setBackground(badgeBg);
+        LinearLayout.LayoutParams vlp = lp(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        vlp.leftMargin = dp(10);
+        headerRow.addView(versionBadge, vlp);
+
         LinearLayout.LayoutParams tlp = lp(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         tlp.topMargin = dp(4);
-        content.addView(title, tlp);
+        content.addView(headerRow, tlp);
 
-        TextView sub = text("OPPO × iPhone · USB / 无线", 13f, 0x99FFFFFF, false);
+        subView = text(CastSourceConfig.displayName(activeSource) + " · 有线 / 无线",
+                13f, 0x99FFFFFF, false);
         LinearLayout.LayoutParams slp = lp(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         slp.topMargin = dp(3);
-        content.addView(sub, slp);
+        content.addView(subView, slp);
 
         orb = new StatusOrbView(this);
         LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(dp(228), dp(228));
@@ -117,7 +151,7 @@ public class MainActivity extends Activity {
         });
         content.addView(orb, olp);
 
-        stateView = text("未连接", 20f, 0xF5FFFFFF, true);
+        stateView = text("CarPlay 连接", 20f, 0xF5FFFFFF, true);
         stateView.setGravity(Gravity.CENTER);
         content.addView(stateView, lp(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -129,18 +163,34 @@ public class MainActivity extends Activity {
         dlp.topMargin = dp(4);
         content.addView(detailView, dlp);
 
-        // Floating glass status card.
-        GlassPanel status = new GlassPanel(this);
-        status.setPadding(dp(18), dp(14), dp(18), dp(12));
-        status.setTintColor(0xFF2E8BFF);
-        LinearLayout.LayoutParams stlp = lp(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        stlp.topMargin = dp(18);
-        content.addView(status, stlp);
-        rootValue = addRow(status, "Root", "检查中…");
-        addRow(status, "分辨率", "1080×2376 · 480dpi");
-        addRow(status, "音频", "REMOTE_SUBMIX · PCM/AAC");
-        addRow(status, "车机画布", "1024×600 · OCar Car+");
+        // Engine selector: OPPO Car+ / Xiaomi CarWith / self-drawn UI.
+        sourceSelector = new CarSourceSelectorView(this);
+        sourceSelector.setAvailability(
+                CastSourceConfig.isInstalled(this, CastSourceConfig.SOURCE_OCAR),
+                CastSourceConfig.isInstalled(this, CastSourceConfig.SOURCE_CARWITH));
+        sourceSelector.setSelectedSource(activeSource);
+        sourceSelector.setOnSourceClickListener(new CarSourceSelectorView.OnSourceClickListener() {
+            @Override
+            public void onSourceClicked(String source, boolean available) {
+                if (available) {
+                    CastSourceConfig.save(MainActivity.this, source);
+                    activeSource = source;
+                    sourceSelector.setSelectedSource(source);
+                    refreshSourceLabels();
+                    Toast.makeText(MainActivity.this,
+                            "已切换为 " + CastSourceConfig.displayName(source) + "（有线/无线同步生效）",
+                            Toast.LENGTH_SHORT).show();
+                } else {
+                    Toast.makeText(MainActivity.this,
+                            "本机未安装 " + CastSourceConfig.displayName(source)
+                                    + "（" + CastSourceConfig.packageName(source) + "）",
+                            Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+        LinearLayout.LayoutParams sslp = lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(68));
+        sslp.topMargin = dp(16);
+        content.addView(sourceSelector, sslp);
 
         // Primary liquid capsule.
         primaryBtn = new LiquidButton(this);
@@ -155,10 +205,24 @@ public class MainActivity extends Activity {
             }
         });
         LinearLayout.LayoutParams blp = lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(64));
-        blp.topMargin = dp(18);
+        blp.topMargin = dp(14);
         content.addView(primaryBtn, blp);
 
-        // Secondary glass capsules.
+        // Floating glass status card.
+        GlassPanel status = new GlassPanel(this);
+        status.setPadding(dp(18), dp(14), dp(18), dp(12));
+        status.setTintColor(0xFF2E8BFF);
+        LinearLayout.LayoutParams stlp = lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        stlp.topMargin = dp(14);
+        content.addView(status, stlp);
+        rootValue = addRow(status, "Root", "检查中…");
+        addRow(status, "分辨率", "1080×2376 · 480dpi");
+        addRow(status, "音频", "REMOTE_SUBMIX · PCM/AAC");
+        canvasValue = addRow(status, "车机画布",
+                "1024×600 · " + CastSourceConfig.displayName(activeSource));
+
+        // Secondary glass capsules: car system settings + Root manager.
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams rlp = lp(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -166,17 +230,20 @@ public class MainActivity extends Activity {
         rlp.topMargin = dp(12);
         content.addView(row, rlp);
 
-        LiquidButton wireless = secondary("无线连接", LiquidIcons.WIFI, 0xFF00C6FF);
-        wireless.setOnClickListener(v -> startActivity(new Intent(this, WirelessActivity.class)));
-        row.addView(wireless, secondaryLp(true));
+        LiquidButton system = secondary("车机设置", LiquidIcons.DASHBOARD, 0xFF00C6FF);
+        system.setOnClickListener(v -> startActivity(new Intent(this, CarSystemActivity.class)));
+        row.addView(system, secondaryLp(true));
 
-        LiquidButton logs = secondary("日志", LiquidIcons.LIST, 0xFF8B7CFF);
-        logs.setOnClickListener(v -> startActivity(new Intent(this, LogActivity.class)));
-        row.addView(logs, secondaryLp(false));
-
-        LiquidButton ksu = secondary("Root", LiquidIcons.SHIELD, 0xFF39D6A0);
+        LiquidButton ksu = secondary("Root 管理", LiquidIcons.SHIELD, 0xFF39D6A0);
         ksu.setOnClickListener(v -> openKernelSu());
         row.addView(ksu, secondaryLp(false));
+
+        LiquidButton customApps = secondary("自定义车机应用", LiquidIcons.LIST, 0xFF7A4DFF);
+        customApps.setOnClickListener(v ->
+                startActivity(new Intent(this, CustomAppsActivity.class)));
+        LinearLayout.LayoutParams calp = lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
+        calp.topMargin = dp(10);
+        content.addView(customApps, calp);
 
         // Log preview card.
         GlassPanel logPanel = new GlassPanel(this);
@@ -225,6 +292,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        activeSource = CastSourceConfig.load(this);
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.rgb(4, 7, 14));
         root.addView(new AuroraBackgroundView(this), new FrameLayout.LayoutParams(
@@ -244,15 +312,28 @@ public class MainActivity extends Activity {
         root.addView(scroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        View bottomVeil = new View(this);
+        bottomVeil.setClickable(false);
+        bottomVeil.setFocusable(false);
+        bottomVeil.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0x000A0E18, 0xCC0A0E18, 0xF20A0E18}));
+        FrameLayout.LayoutParams veilLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(116));
+        veilLp.gravity = Gravity.BOTTOM;
+        root.addView(bottomVeil, veilLp);
+
         bottomBar = new LiquidBottomBar(this);
         bottomBar.setSelectedItem(0);
         bottomBar.setOnItemSelectedListener(new LiquidBottomBar.OnItemSelectedListener() {
             @Override
             public void onItemSelected(int index) {
                 if (index == 1) {
-                    startActivity(new Intent(MainActivity.this, LogActivity.class));
-                } else if (index == 2) {
                     startActivity(new Intent(MainActivity.this, WirelessActivity.class));
+                } else if (index == 2) {
+                    startActivity(new Intent(MainActivity.this, CarSystemActivity.class));
+                } else if (index == 3) {
+                    startActivity(new Intent(MainActivity.this, LogActivity.class));
                 }
             }
         });
@@ -361,13 +442,34 @@ public class MainActivity extends Activity {
         handler.postDelayed(tick, 350);
     }
 
+    private void refreshSourceLabels() {
+        if (subView != null) {
+            subView.setText(CastSourceConfig.displayName(activeSource) + " · 有线 / 无线");
+        }
+        if (canvasValue != null) {
+            canvasValue.setText("1024×600 · " + CastSourceConfig.displayName(activeSource));
+        }
+        if (sourceSelector != null) {
+            sourceSelector.setSelectedSource(activeSource);
+        }
+    }
+
     private void refreshUi() {
+        activeSource = CastSourceConfig.load(this);
+        refreshSourceLabels();
+        if (sourceSelector != null) {
+            sourceSelector.setAvailability(
+                    CastSourceConfig.isInstalled(this, CastSourceConfig.SOURCE_OCAR),
+                    CastSourceConfig.isInstalled(this, CastSourceConfig.SOURCE_CARWITH));
+            sourceSelector.setSelectedSource(activeSource);
+        }
         String st = CarPlayService.readState();
         String stateText;
         String detail;
         if (st.equals("running")) {
             stateText = "已连接";
-            detail = "Car+ 已投射到车机 · 音频与触控已接管";
+            detail = CastSourceConfig.displayName(activeSource)
+                    + " 已投射到车机 · 音频与触控已接管";
         } else if (st.equals("starting")) {
             stateText = "正在连接";
             detail = "准备 USB 与 AirPlay 会话…";
@@ -375,7 +477,7 @@ public class MainActivity extends Activity {
             stateText = "正在断开";
             detail = "释放 USB 并恢复手机状态…";
         } else {
-            stateText = "未连接";
+            stateText = "待连接";
             boolean paused = new java.io.File(DIR,
                     "auto_connect_paused").exists();
             detail = paused
@@ -421,6 +523,14 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        activeSource = CastSourceConfig.load(this);
+        refreshSourceLabels();
+        if (sourceSelector != null) {
+            sourceSelector.setAvailability(
+                    CastSourceConfig.isInstalled(this, CastSourceConfig.SOURCE_OCAR),
+                    CastSourceConfig.isInstalled(this, CastSourceConfig.SOURCE_CARWITH));
+            sourceSelector.setSelectedSource(activeSource);
+        }
         if (!rootOk) checkRoot();
         else maybeAutoConnect();
         handler.removeCallbacks(tick);

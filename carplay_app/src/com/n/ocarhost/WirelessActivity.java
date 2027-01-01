@@ -7,11 +7,15 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -34,12 +38,205 @@ public class WirelessActivity extends Activity implements WirelessController.Lis
     private TextView stateView;
     private TextView detailView;
     private TextView permissionView;
+    private TextView sourceView;
     private TextView endpointView;
     private TextView logView;
     private LinearLayout deviceList;
     private LiquidButton startButton;
     private volatile String lastError = null;
     private volatile boolean airplayStarted = false;
+    private WifiManager.WifiLock wifiLock;
+    private PowerManager.WakeLock cpuWakeLock;
+    private WirelessIap2Session.EndpointInfo lastEndpoint;
+    private WirelessVehicleProfile currentProfile;
+    private int reconnectAttempts = 0;
+    private long lastReconnectMs = 0;
+    private final Runnable screenOffOverride = new Runnable() {
+        @Override
+        public void run() {
+            // Do not broadcast a fake SCREEN_ON to OCar: the virtual display is
+            // already ALWAYS_UNLOCKED, and this workaround kept the phone awake.
+        }
+    };
+
+    private String endpointHost(WirelessIap2Session.EndpointInfo e) {
+        if (e == null) return "";
+        for (String s : e.ips) {
+            if (s != null && s.indexOf('.') > 0 && s.indexOf(':') < 0) return s;
+        }
+        return e.ips.isEmpty() ? "" : e.ips.get(0);
+    }
+
+    private void launchWithEndpoint(WirelessIap2Session.EndpointInfo endpoint, boolean fast) {
+        if (endpoint == null || endpoint.port <= 0) return;
+        String host = endpointHost(endpoint);
+        if (host.isEmpty()) return;
+        lastEndpoint = endpoint;
+        airplayStarted = true;
+        lastReconnectMs = System.currentTimeMillis();
+        reconnectAttempts = 0;
+        acquireWirelessLocks();
+        WirelessVehicleProfile p = new WirelessVehicleProfile();
+        p.btMac = controller != null ? controller.getLastPeerAddress() : "";
+        if (p.btMac == null || p.btMac.isEmpty()) p.btMac = endpoint.peerMac;
+        p.ssid = endpoint.ssid;
+        p.passphrase = endpoint.passphrase;
+        p.channel = endpoint.channel;
+        p.security = endpoint.security;
+        p.host = host;
+        p.port = endpoint.port;
+        p.ident = endpoint.ident;
+        p.peerMac = endpoint.peerMac;
+        currentProfile = p;
+        WirelessVehicleProfile.save(this, p);
+        appendWirelessLog((fast ? "fast-reconnect vehicle profile hit " : "save vehicle profile + start AirPlay ")
+                + "bt=" + p.btMac + " host=" + host + ":" + endpoint.port
+                + " ssid=" + p.ssid + " ch=" + p.channel);
+        WirelessAirplayLauncher.start(this, endpoint, this);
+    }
+
+    private void tryFastReconnect() {
+        if (airplayStarted || wirelessDaemonRunning()) return;
+        String peer = controller != null ? controller.getLastPeerAddress() : "";
+        WirelessVehicleProfile p = WirelessVehicleProfile.load(this, peer);
+        if (p == null || p.host.isEmpty() || p.port <= 0) return;
+        appendWirelessLog("BT connected, fast-reconnect profile hit: bt=" + p.btMac
+                + " host=" + p.host + ":" + p.port + " ssid=" + p.ssid
+                + " ch=" + p.channel);
+        reconnectAttempts = 0;
+        launchWithEndpoint(p.endpoint(), true);
+    }
+
+    private final Runnable reconnectWatchdog = new Runnable() {
+        @Override
+        public void run() {
+            if (airplayStarted && !wirelessDaemonRunning()) {
+                WirelessVehicleProfile p = currentProfile;
+                if (p == null && controller != null) {
+                    p = WirelessVehicleProfile.load(WirelessActivity.this,
+                            controller.getLastPeerAddress());
+                }
+                if (p != null && !p.host.isEmpty() && p.port > 0) {
+                    long now = System.currentTimeMillis();
+                    long wait = Math.min(8000L, 1000L << Math.min(3, reconnectAttempts));
+                    if (now - lastReconnectMs >= wait) {
+                        lastReconnectMs = now;
+                        reconnectAttempts++;
+                        appendWirelessLog("AirPlay down, vehicle-profile reconnect attempt="
+                                + reconnectAttempts + " backoffMs=" + wait
+                                + " endpoint=" + p.host + ":" + p.port);
+                        launchWithEndpoint(p.endpoint(), true);
+                    }
+                }
+            } else if (airplayStarted) {
+                reconnectAttempts = 0;
+            }
+            handler.postDelayed(this, 1000);
+        }
+    };
+
+    private void holdWirelessProcess() {
+        try {
+            Intent i = new Intent(this, CarPlayService.class);
+            i.setAction(CarPlayService.ACTION_WIRELESS_HOLD);
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                startForegroundService(i);
+            } else {
+                startService(i);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void releaseWirelessProcess() {
+        try {
+            Intent i = new Intent(this, CarPlayService.class);
+            i.setAction(CarPlayService.ACTION_WIRELESS_RELEASE);
+            startService(i);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void acquireWirelessLocks() {
+        holdWirelessProcess();
+        if (wifiLock == null) {
+            try {
+                WifiManager wm = (WifiManager) getApplicationContext()
+                        .getSystemService(WIFI_SERVICE);
+                if (wm != null) {
+                    wifiLock = wm.createWifiLock(
+                            WifiManager.WIFI_MODE_FULL_LOW_LATENCY,
+                            "CarPlayWirelessLowLatency");
+                    wifiLock.setReferenceCounted(false);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (wifiLock != null && !wifiLock.isHeld()) wifiLock.acquire();
+        if (cpuWakeLock == null) {
+            try {
+                PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+                if (pm != null) {
+                    cpuWakeLock = pm.newWakeLock(
+                            PowerManager.PARTIAL_WAKE_LOCK,
+                            "CarPlayWirelessCpu");
+                    cpuWakeLock.setReferenceCounted(false);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (cpuWakeLock != null && !cpuWakeLock.isHeld()) {
+            cpuWakeLock.acquire();
+        }
+        handler.removeCallbacks(screenOffOverride);
+        handler.postDelayed(screenOffOverride, 1000);
+        new Thread(() -> {
+            try {
+                WifiManager wm = (WifiManager) getApplicationContext()
+                        .getSystemService(WIFI_SERVICE);
+                if (wm != null) {
+                    android.net.wifi.WifiInfo wi = wm.getConnectionInfo();
+                    if (wi != null) {
+                        int f = wi.getFrequency();
+                        if (f > 0) appendWirelessLog("Wi-Fi 链路频率=" + f
+                                + " MHz（" + (f >= 5000 ? "5GHz" : "2.4GHz") + "）");
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            Shell.root("am unfreeze --sticky com.oplus.ocar "
+                    + ">/dev/null 2>&1; "
+                    + "cmd deviceidle whitelist +com.oplus.ocar "
+                    + ">/dev/null 2>&1; "
+                    + "cmd deviceidle whitelist +com.n.ocarhost "
+                    + ">/dev/null 2>&1; "
+                    + "cmd appops set com.oplus.ocar "
+                    + "RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1; "
+                    + "iw dev wlan0 set power_save off 2>/dev/null; "
+                    + "cmd wifi set-scan-always-available disabled "
+                    + "2>/dev/null; "
+                    + "settings put global ble_scan_always_enabled 0 "
+                    + "2>/dev/null", 8000);
+        }, "wireless-net-policy-on").start();
+    }
+
+    private void releaseWirelessLocks() {
+        handler.removeCallbacks(screenOffOverride);
+        releaseWirelessProcess();
+        try {
+            if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (cpuWakeLock != null && cpuWakeLock.isHeld()) cpuWakeLock.release();
+        } catch (Throwable ignored) {
+        }
+        new Thread(() -> Shell.root(
+                "iw dev wlan0 set power_save on 2>/dev/null; "
+                + "cmd wifi set-scan-always-available enabled 2>/dev/null; "
+                + "settings put global ble_scan_always_enabled 1 2>/dev/null",
+                8000), "wireless-net-policy-off").start();
+    }
 
     private int dp(float v) {
         return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
@@ -58,7 +255,6 @@ public class WirelessActivity extends Activity implements WirelessController.Lis
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         controller = new WirelessController(this, this);
         setContentView(buildUi());
         requestBtPermissionsIfNeeded();
@@ -136,6 +332,21 @@ public class WirelessActivity extends Activity implements WirelessController.Lis
         status.addView(detailView);
         permissionView = text("蓝牙权限：检查中", 12f, 0x99FFFFFF, false);
         status.addView(permissionView);
+        LinearLayout sourceRow = new LinearLayout(this);
+        sourceRow.setOrientation(LinearLayout.HORIZONTAL);
+        sourceRow.setGravity(Gravity.CENTER_VERTICAL);
+        sourceRow.setPadding(0, dp(8), 0, 0);
+        TextView sourceLabel = text("当前画面来源", 12f, 0x99FFFFFF, false);
+        sourceLabel.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 0.45f));
+        sourceView = text(CastSourceConfig.displayName(CastSourceConfig.load(this)),
+                12.5f, 0xF2FFFFFF, true);
+        sourceView.setGravity(Gravity.END);
+        sourceView.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 0.55f));
+        sourceRow.addView(sourceLabel);
+        sourceRow.addView(sourceView);
+        status.addView(sourceRow);
         content.addView(status, stp);
 
         startButton = new LiquidButton(this);
@@ -170,6 +381,8 @@ public class WirelessActivity extends Activity implements WirelessController.Lis
         stop.setTextSizeSp(13f);
         stop.setOnClickListener(v -> {
             airplayStarted = false;
+            handler.removeCallbacks(reconnectWatchdog);
+            releaseWirelessLocks();
             WirelessAirplayLauncher.stop();
             controller.stop();
             refreshDevices();
@@ -233,14 +446,27 @@ public class WirelessActivity extends Activity implements WirelessController.Lis
         root.addView(scroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        View bottomVeil = new View(this);
+        bottomVeil.setClickable(false);
+        bottomVeil.setFocusable(false);
+        bottomVeil.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0x000A0E18, 0xCC0A0E18, 0xF20A0E18}));
+        FrameLayout.LayoutParams veilLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(116));
+        veilLp.gravity = Gravity.BOTTOM;
+        root.addView(bottomVeil, veilLp);
+
         LiquidBottomBar bar = new LiquidBottomBar(this);
-        bar.setSelectedItem(2);
+        bar.setSelectedItem(1);
         bar.setOnItemSelectedListener(index -> {
             if (index == 0) {
                 startActivity(new Intent(this, MainActivity.class)
                         .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP |
                                 Intent.FLAG_ACTIVITY_SINGLE_TOP));
-            } else if (index == 1) {
+            } else if (index == 2) {
+                startActivity(new Intent(this, CarSystemActivity.class));
+            } else if (index == 3) {
                 startActivity(new Intent(this, LogActivity.class));
             }
         });
@@ -302,6 +528,9 @@ public class WirelessActivity extends Activity implements WirelessController.Lis
             }
             return;
         }
+        // Keep CPU/Wi-Fi alive through RFCOMM, MFi/iAP2 identification and
+        // the wait for 0x4301, while still allowing the phone screen to sleep.
+        acquireWirelessLocks();
         controller.startServer();
     }
 
@@ -425,8 +654,17 @@ public class WirelessActivity extends Activity implements WirelessController.Lis
     @Override
     public void onEndpoint(final WirelessIap2Session.EndpointInfo endpoint) {
         if (airplayStarted) {
-            handler.post(() -> endpointView.setText("0x4301 端点已启动无线 AirPlay\n"
-                    + endpoint.summary()));
+            String nh = endpointHost(endpoint);
+            String oh = endpointHost(lastEndpoint);
+            if (!nh.isEmpty() && endpoint.port > 0 &&
+                    (!nh.equals(oh) || endpoint.port != lastEndpoint.port)) {
+                appendWirelessLog("0x4301 endpoint changed " + oh + ":" + lastEndpoint.port
+                        + " -> " + nh + ":" + endpoint.port + ", restart AirPlay");
+                launchWithEndpoint(endpoint, false);
+            } else {
+                handler.post(() -> endpointView.setText("0x4301 endpoint active\n"
+                        + endpoint.summary()));
+            }
             return;
         }
         boolean hasIpv4 = false;
@@ -441,13 +679,13 @@ public class WirelessActivity extends Activity implements WirelessController.Lis
                     + endpoint.summary()));
             return;
         }
-        airplayStarted = true;
-        handler.post(() -> endpointView.setText("0x4301 端点：" + endpoint.summary()
+        lastEndpoint = endpoint;
+        acquireWirelessLocks();
+        handler.post(() -> endpointView.setText("0x4301 endpoint: " + endpoint.summary()
                 + "\nident=" + endpoint.ident
                 + "\npublicKey=" + (endpoint.publicKey.length() > 32
-                ? endpoint.publicKey.substring(0, 32) + "…" : endpoint.publicKey)
-                + "\n正在启动无线 AirPlay 会话（视频/音频/触控）"));
-        WirelessAirplayLauncher.start(this, endpoint, this);
+                ? endpoint.publicKey.substring(0, 32) + "..." : endpoint.publicKey)));
+        launchWithEndpoint(endpoint, false);
     }
 
     private boolean wirelessDaemonRunning() {
@@ -461,8 +699,12 @@ public class WirelessActivity extends Activity implements WirelessController.Lis
             in.close();
             if (n <= 0) return false;
             String pid = new String(buf, 0, n, "UTF-8").trim();
-            if (pid.isEmpty()) return false;
-            return new java.io.File("/proc/" + pid).exists();
+            if (!pid.isEmpty() && new java.io.File("/proc/" + pid).exists()) return true;
+        } catch (Throwable ignored) {
+        }
+        try {
+            Shell.Result r = Shell.root("pidof carplay_usb_daemon 2>/dev/null", 2000);
+            return r.code == 0 && r.output != null && !r.output.trim().isEmpty();
         } catch (Throwable t) {
             return false;
         }
@@ -471,9 +713,14 @@ public class WirelessActivity extends Activity implements WirelessController.Lis
     @Override
     protected void onResume() {
         super.onResume();
+        if (sourceView != null) {
+            sourceView.setText(CastSourceConfig.displayName(CastSourceConfig.load(this)));
+        }
+        handler.postDelayed(reconnectWatchdog, 1500);
         handler.postDelayed(() -> {
             if (wirelessDaemonRunning()) {
                 airplayStarted = true;
+                acquireWirelessLocks();
                 stateView.setText("无线已连接");
                 detailView.setText("AirPlay 运行中 · 蓝牙控制通道已结束");
                 startButton.setLabel("重新启动蓝牙等待");
@@ -483,6 +730,8 @@ public class WirelessActivity extends Activity implements WirelessController.Lis
 
     @Override
     protected void onDestroy() {
+        handler.removeCallbacks(reconnectWatchdog);
+        releaseWirelessLocks();
         WirelessAirplayLauncher.stop();
         if (controller != null) controller.stop();
         super.onDestroy();

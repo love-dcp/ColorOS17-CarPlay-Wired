@@ -1,28 +1,72 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.n.ocarhost"
-    android:versionCode="5"
-    android:versionName="2.0.0">
+    android:versionCode="20128"
+    android:versionName="2.1.28">
 
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
 
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.ADD_ALWAYS_UNLOCKED_DISPLAY" />
+    <uses-permission android:name="android.permission.ADD_TRUSTED_DISPLAY" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
         android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="com.luna.biz.playing.permission.MEDIA_BROWSE" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
 
     <queries>
         <package android:name="me.weishu.kernelsu" />
+        <package android:name="com.oplus.ocar" />
+        <package android:name="com.miui.carlink" />
+        <package android:name="com.autonavi.minimap" />
+        <package android:name="com.tencent.qqmusic" />
+        <package android:name="com.luna.music" />
+        <package android:name="btm.m.auraplayer" />
+        <package android:name="btm.m.auraplayer.share" />
+        <package android:name="com.netease.cloudmusic" />
+        <package android:name="com.heytap.music" />
+        <package android:name="com.apple.android.music" />
+        <package android:name="com.google.android.music" />
+        <package android:name="com.android.music" />
+        <package android:name="com.android.dialer" />
+        <package android:name="com.google.android.dialer" />
+        <package android:name="com.google.android.apps.messaging" />
+        <package android:name="com.android.mms" />
+        <package android:name="com.google.android.apps.podcasts" />
+        <package android:name="com.google.android.calendar" />
+        <package android:name="com.android.calendar" />
+        <package android:name="com.coloros.calendar" />
+        <package android:name="com.oplus.calendar" />
+        <package android:name="com.xiaomi.calendar" />
+        <package android:name="com.oneplus.calendar" />
+        <package android:name="com.samsung.android.calendar" />
+        <intent>
+            <action android:name="android.media.browse.MediaBrowserService" />
+        </intent>
     </queries>
 
     <application
-        android:label="CarPlay 直连"
+        android:label="CarPlay 鐩磋繛"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@android:style/Theme.Material.NoActionBar"
@@ -43,6 +87,33 @@
         <activity
             android:name=".WirelessActivity"
             android:exported="false" />
+
+        <activity
+            android:name=".CarSystemActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".CustomAppsActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".CarPlaySplashActivity"
+            android:exported="true"
+            android:screenOrientation="landscape"
+            android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true" />
+
+        <activity
+            android:name=".CarUiActivity"
+            android:exported="true"
+            android:screenOrientation="landscape"
+            android:taskAffinity="com.n.ocarhost.car_ui"
+            android:excludeFromRecents="true"
+            android:autoRemoveFromRecents="true"
+            android:launchMode="singleInstance"
+            android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout"
+            android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" />
 
         <activity
             android:name=".LogActivity"
@@ -68,6 +139,16 @@
         <service
             android:name=".OverlayService"
             android:exported="true" />
+
+        <service
+            android:name=".carui.CarPlayNotificationListener"
+            android:exported="true"
+            android:label="CarPlay 濯掍綋鍚屾"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
 
         <service
             android:name=".CarPlayService"

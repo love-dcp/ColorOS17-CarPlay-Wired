@@ -376,4 +376,7 @@ private:
 // Milestone 3 full loopback selftest.
 int run_airplay_m3_selftest();
 
+// Bind AirPlay TCP/UDP sockets to this Linux network device (Wi-Fi: wlan0).
+void set_airplay_bind_iface(const std::string& iface);
+
 #endif  // CARPLAY_AIRPLAY_CARPLAY_SESSION_HPP

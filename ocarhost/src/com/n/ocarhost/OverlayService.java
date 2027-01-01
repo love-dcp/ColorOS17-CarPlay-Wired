@@ -8,7 +8,9 @@ import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.display.DisplayManager;
 import android.os.IBinder;
+import android.os.SystemClock;
 import android.util.Log;
+import android.view.Choreographer;
 import android.view.Display;
 import android.view.Gravity;
 import android.view.View;
@@ -29,6 +31,76 @@ public class OverlayService extends Service {
     private static final String TAG = "OcarOverlay";
     private View overlayView;
     private WindowManager overlayWm;
+    private TextView latencyView;
+    private WindowManager latencyWm;
+    private Choreographer latencyChoreographer;
+    private long latencyFrames = 0;
+    private long latencyLastUpdate = 0;
+    private final Choreographer.FrameCallback latencyCallback =
+            new Choreographer.FrameCallback() {
+                @Override
+                public void doFrame(long frameTimeNanos) {
+                    if (latencyView == null) return;
+                    latencyFrames++;
+                    long now = SystemClock.uptimeMillis();
+                    if (now - latencyLastUpdate >= 16) {
+                        latencyLastUpdate = now;
+                        latencyView.setText("F" + latencyFrames + "  T" + now);
+                    }
+                    if (latencyChoreographer != null) {
+                        latencyChoreographer.postFrameCallback(this);
+                    }
+                }
+            };
+
+    private void removeLatencyOverlay() {
+        if (latencyChoreographer != null) {
+            latencyChoreographer.removeFrameCallback(latencyCallback);
+        }
+        latencyChoreographer = null;
+        if (latencyView != null && latencyWm != null) {
+            try {
+                latencyWm.removeView(latencyView);
+            } catch (Throwable ignored) {
+            }
+        }
+        latencyView = null;
+        latencyWm = null;
+    }
+
+    private void installLatencyOverlay(Context dc) {
+        try {
+            File enable = new File("/data/local/tmp/carplay/latency_overlay_enable");
+            if (!enable.exists()) return;
+            TextView tv = new TextView(dc);
+            tv.setTextColor(0xFFFFD24A);
+            tv.setTextSize(9f);
+            tv.setBackgroundColor(0x99000000);
+            tv.setPadding(4, 2, 4, 2);
+            tv.setText("F0  T0");
+            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT);
+            lp.gravity = Gravity.TOP | Gravity.END;
+            lp.x = 10;
+            lp.y = 10;
+            lp.setTitle("CarPlayLatencyOverlay");
+            WindowManager wm = (WindowManager) dc.getSystemService(Context.WINDOW_SERVICE);
+            wm.addView(tv, lp);
+            latencyView = tv;
+            latencyWm = wm;
+            latencyChoreographer = Choreographer.getInstance();
+            latencyFrames = 0;
+            latencyLastUpdate = 0;
+            latencyChoreographer.postFrameCallback(latencyCallback);
+        } catch (Throwable ignored) {
+            removeLatencyOverlay();
+        }
+    }
 
     private void removeOverlay() {
         if (overlayView != null && overlayWm != null) {
@@ -73,7 +145,8 @@ public class OverlayService extends Service {
                     56, 56,
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                            | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
                     PixelFormat.TRANSLUCENT);
             lp.gravity = Gravity.TOP | Gravity.START;
             lp.x = 10;
@@ -82,6 +155,7 @@ public class OverlayService extends Service {
             overlayWm.addView(btn, lp);
             overlayView = btn;
             Log.i(TAG, "overlay added on display " + displayId);
+            installLatencyOverlay(dc);
         } catch (Throwable t) {
             Log.e(TAG, "overlay add failed", t);
             removeOverlay();
@@ -93,6 +167,7 @@ public class OverlayService extends Service {
 
     @Override
     public void onDestroy() {
+        removeLatencyOverlay();
         removeOverlay();
         super.onDestroy();
     }

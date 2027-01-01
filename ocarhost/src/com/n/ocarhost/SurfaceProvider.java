@@ -16,6 +16,52 @@ public class SurfaceProvider extends ContentProvider {
     private static volatile int width;
     private static volatile int height;
 
+    private static volatile Surface appSurface;
+    private static volatile int appWidth;
+    private static volatile int appHeight;
+    private static volatile int appDisplayId = -1;
+
+    /** Optional listener notified when the embedded-app virtual display id changes. */
+    public interface AppDisplayListener {
+        void onAppDisplayIdChanged(int displayId);
+    }
+    private static volatile AppDisplayListener appDisplayListener;
+
+    public static void setAppDisplayListener(AppDisplayListener l) {
+        appDisplayListener = l;
+    }
+
+    public static void setAppSurface(Surface s, int w, int h) {
+        appSurface = s;
+        appWidth = w;
+        appHeight = h;
+        Log.i(TAG, "SurfaceProvider.setAppSurface " + w + "x" + h
+                + " valid=" + (s != null && s.isValid()));
+    }
+
+    public static void clearAppSurface(Surface s) {
+        if (s == null || appSurface == s) {
+            appSurface = null;
+            appWidth = 0;
+            appHeight = 0;
+        }
+    }
+
+    public static int getAppDisplayId() {
+        return appDisplayId;
+    }
+
+    public static void setAppDisplayId(int did) {
+        appDisplayId = did;
+        AppDisplayListener l = appDisplayListener;
+        if (l != null) {
+            try {
+                l.onAppDisplayIdChanged(did);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     static void setSurface(Surface s, int w, int h) {
         current = s;
         width = w;
@@ -48,6 +94,22 @@ public class SurfaceProvider extends ContentProvider {
             } else {
                 out.putBoolean("valid", false);
             }
+        } else if ("getAppSurface".equals(method)) {
+            Surface s = appSurface;
+            if (s != null && s.isValid()) {
+                out.putParcelable("surface", (Parcelable) s);
+                out.putInt("width", appWidth);
+                out.putInt("height", appHeight);
+                out.putBoolean("valid", true);
+            } else {
+                out.putBoolean("valid", false);
+            }
+        } else if ("setAppDisplayId".equals(method)) {
+            int did = extras != null ? extras.getInt("displayId", -1) : -1;
+            setAppDisplayId(did);
+            out.putBoolean("ok", true);
+        } else if ("getAppDisplayId".equals(method)) {
+            out.putInt("displayId", appDisplayId);
         }
         Log.i(TAG, "SurfaceProvider.call " + method + " valid=" + out.getBoolean("valid"));
         return out;
