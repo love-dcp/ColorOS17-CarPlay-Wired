@@ -2211,6 +2211,7 @@ public final class OcarCastHost {
                     selfUiAppDisplayId = did;
                     applyDisplayImePolicyLocal(did);
                     runRootSh("wm set-ignore-orientation-request -d " + did + " true");
+                    runRootSh("wm fixed-to-user-rotation -d " + did + " enabled");
                     log("selfui app ignoreOrientationRequest enabled on display=" + did);
                     try {
                         Bundle in = new Bundle();

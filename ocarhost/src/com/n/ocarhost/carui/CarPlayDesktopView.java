@@ -545,7 +545,7 @@ public class CarPlayDesktopView extends View {
     private float settingsFooterY;
     private String settingsFooter = "";
     private String settingsAppsSummary = "已添加 0 个应用  >";
-    private String versionTag = "V2.1.28";
+    private String versionTag = "V2.1.29";
     private int settingsSubPage = 0;
     private final RectF settingsAutoRect = new RectF();
     private final RectF settingsDarkRect = new RectF();
@@ -8867,10 +8867,10 @@ public class CarPlayDesktopView extends View {
         lastEmbeddedPkg = pkg;
         String cmd;
         if (cn != null) {
-            cmd = "am start --user 0 --display " + targetDid
+            cmd = "am start --user 0 --display " + targetDid + " --windowingMode 1"
                     + " -n " + cn.flattenToString();
         } else {
-            cmd = "am start --user 0 --display " + targetDid
+            cmd = "am start --user 0 --display " + targetDid + " --windowingMode 1"
                     + " -a " + launch.getAction();
         }
         cmd = applyLandscapeAdapt(cmd, pkg, targetDid);
@@ -8916,10 +8916,10 @@ public class CarPlayDesktopView extends View {
         lastEmbeddedPkg = chosenPkg;
         String cmd;
         if (cn != null) {
-            cmd = "am start --user 0 --display " + targetDid
+            cmd = "am start --user 0 --display " + targetDid + " --windowingMode 1"
                     + " -n " + cn.flattenToString();
         } else {
-            cmd = "am start --user 0 --display " + targetDid
+            cmd = "am start --user 0 --display " + targetDid + " --windowingMode 1"
                     + " -a " + launch.getAction();
         }
         cmd = applyLandscapeAdapt(cmd, chosenPkg, targetDid);
@@ -8935,7 +8935,12 @@ public class CarPlayDesktopView extends View {
         }
         LANDSCAPE_ADAPTED_PKGS.add(pkg);
         String adaptPrefix = "wm set-ignore-orientation-request -d " + targetDid + " true 2>/dev/null; "
+                + "wm fixed-to-user-rotation -d " + targetDid + " enabled 2>/dev/null; "
+                + "am compat enable FORCE_RESIZE_APP " + pkg + " 2>/dev/null; "
                 + "am compat enable OVERRIDE_ANY_ORIENTATION " + pkg + " 2>/dev/null; "
+                + "am compat enable OVERRIDE_ANY_ORIENTATION_TO_USER " + pkg + " 2>/dev/null; "
+                + "am compat enable OVERRIDE_ENABLE_COMPAT_IGNORE_REQUESTED_ORIENTATION " + pkg + " 2>/dev/null; "
+                + "am compat enable OVERRIDE_USE_DISPLAY_LANDSCAPE_NATURAL_ORIENTATION " + pkg + " 2>/dev/null; "
                 + "am compat enable UNIVERSAL_RESIZABLE_BY_DEFAULT " + pkg + " 2>/dev/null; ";
         return adaptPrefix + cmd;
     }
