@@ -2200,8 +2200,18 @@ public final class OcarCastHost {
                         dm = (DisplayManager) ctx.getSystemService(
                                 Context.DISPLAY_SERVICE);
                     }
+                    int appDpi;
+                    if (appH >= 960) {
+                        appDpi = 280;
+                    } else if (appH >= 680) {
+                        appDpi = 220;
+                    } else {
+                        appDpi = Math.max(160, Math.min(200, dpi > 0 ? dpi : 160));
+                    }
+                    log("selfui app adaptive density appH=" + appH
+                            + " rawDpi=" + dpi + " appDpi=" + appDpi);
                     VirtualDisplay vd = createSelfUiAppVirtualDisplay(
-                            dm, appW, appH, dpi, frameRate, surface);
+                            dm, appW, appH, appDpi, frameRate, surface);
                     if (vd == null) {
                         log("selfui app virtual display create failed");
                         return;
@@ -2223,7 +2233,7 @@ public final class OcarCastHost {
                         log("selfui setAppDisplayId failed: " + t);
                     }
                     log("selfui app virtual display created id=" + did
-                            + " " + appW + "x" + appH);
+                            + " " + appW + "x" + appH + " dpi=" + appDpi);
                 } catch (Throwable t) {
                     log("selfui app display thread failed: " + t);
                 }

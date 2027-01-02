@@ -36,7 +36,9 @@ import com.n.ocarhost.SurfaceProvider;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /** Self-drawn 60fps Apple CarPlay UI. Zero allocations in onDraw(). */
 public class CarPlayDesktopView extends View {
@@ -103,6 +105,22 @@ public class CarPlayDesktopView extends View {
     private static final String PKG_HEYTAP = "com.heytap.music";
     private static final String PKG_MIUI = "com.miui.player";
     private static final String PKG_NETEASE = "com.netease.cloudmusic";
+    private static final String PKG_KUGOU = "com.kugou.android";
+    private static final String PKG_KUWO = "cn.kuwo.player";
+    private static final String PKG_MIGU = "cmccwm.mobilemusic";
+    private static final String PKG_XIMALAYA = "com.ximalaya.ting.android";
+    private static final String PKG_BAIDUMAP = "com.baidu.BaiduMap";
+    private static final String PKG_TENCENTMAP = "com.tencent.map";
+    private static final String PKG_WEATHER = "com.coloros.weather2";
+    private static final String[] SHORT_VIDEO_PKGS = {
+            "com.ss.android.ugc.aweme",
+            "com.ss.android.ugc.aweme.lite",
+            "com.ss.android.ugc.live",
+            "com.ss.android.yumme.video",
+            "com.smile.gifmaker",
+            "com.kuaishou.nebula",
+            "com.gifshow.kuaishou.bamboo"
+    };
     private static final String[] PKG_MUSIC_PREFERENCE = {
             PKG_HEYTAP, PKG_MIUI, PKG_NETEASE
     };
@@ -165,6 +183,9 @@ public class CarPlayDesktopView extends View {
     private static final int HIT_CALL_MUTE = 49;
     private static final int HIT_OVERLAY_QUEUE = 50;
     private static final int HIT_OVERLAY_FAV = 51;
+    private static final int HIT_SETTINGS_APP_UP = 52;
+    private static final int HIT_SETTINGS_APP_DOWN = 53;
+    private static final int HIT_SETTINGS_APPS_RESET = 54;
 
     private static final String[] PHONE_TAB_LABELS = {
             "最近通话", "通讯录", "拨号盘"
@@ -545,7 +566,7 @@ public class CarPlayDesktopView extends View {
     private float settingsFooterY;
     private String settingsFooter = "";
     private String settingsAppsSummary = "已添加 0 个应用  >";
-    private String versionTag = "V2.1.29";
+    private String versionTag = "V2.1.32";
     private int settingsSubPage = 0;
     private final RectF settingsAutoRect = new RectF();
     private final RectF settingsDarkRect = new RectF();
@@ -582,6 +603,11 @@ public class CarPlayDesktopView extends View {
     private float managerSwitchW;
     private float managerSwitchH;
     private float managerSwitchRight;
+    private float managerOrderBtnSize;
+    private float managerOrderGap;
+    private float managerOrderUpRight;
+    private float managerOrderDownRight;
+    private final RectF managerResetRect = new RectF();
     private float managerMaxScroll;
     private boolean managerDragging;
     private boolean managerCanScroll;
@@ -1779,19 +1805,13 @@ public class CarPlayDesktopView extends View {
 
     private void reloadCustomApps() {
         gridEntries.clear();
-        gridEntries.add(new GridEntry("amap", "高德地图", PKG_AMAP, false));
-        gridEntries.add(new GridEntry("auraplay", "AuraPlay", PKG_AURAPLAY, false));
-        gridEntries.add(new GridEntry("music", "音乐", PKG_HEYTAP, false));
-        gridEntries.add(new GridEntry("qqmusic", "QQ音乐", PKG_QQMUSIC, false));
-        gridEntries.add(new GridEntry("qishui", "汽水音乐", PKG_QISHUI, false));
-        gridEntries.add(new GridEntry("phone", "电话", "", false));
-        gridEntries.add(new GridEntry("messages", "信息", "", false));
-        gridEntries.add(new GridEntry("calendar", "日历", "", false));
-        gridEntries.add(new GridEntry("settings", "设置", "", false));
-        gridEntries.add(new GridEntry("podcasts", "播客", "", false));
-        gridEntries.add(new GridEntry("audiobooks", "有声书", "", false));
-        gridEntries.add(new GridEntry("wallpaper", "壁纸切换", "", false));
+        HashMap<String, GridEntry> builtinMap = new HashMap<>();
+        for (int i = 0; i < CarPlayCustomApps.BUILTINS.length; i++) {
+            CarPlayCustomApps.BuiltinDef def = CarPlayCustomApps.BUILTINS[i];
+            builtinMap.put(def.id, new GridEntry(def.id, def.label, def.pkg, false));
+        }
 
+        HashMap<String, GridEntry> customMap = new HashMap<>();
         List<String> pkgs = CarPlayCustomApps.getEnabledPackages(context);
         PackageManager pm = context.getPackageManager();
         int enabledCount = 0;
@@ -1803,11 +1823,38 @@ public class CarPlayDesktopView extends View {
                 CharSequence cs = pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0));
                 String label = cs == null ? "" : cs.toString().trim();
                 if (label.length() == 0) label = pkg;
-                gridEntries.add(new GridEntry("pkg:" + pkg, label, pkg, true));
+                customMap.put(pkg, new GridEntry("pkg:" + pkg, label, pkg, true));
                 enabledCount++;
             } catch (Throwable ignored) {
             }
         }
+
+        List<String> effective = CarPlayCustomApps.buildEffectiveVisibleKeys(context);
+        for (int i = 0; i < effective.size(); i++) {
+            String key = effective.get(i);
+            if (key == null) continue;
+            if (key.startsWith(CarPlayCustomApps.PREFIX_BUILTIN)) {
+                String id = key.substring(CarPlayCustomApps.PREFIX_BUILTIN.length());
+                GridEntry ge = builtinMap.get(id);
+                if (ge != null) gridEntries.add(ge);
+            } else if (key.startsWith(CarPlayCustomApps.PREFIX_PKG)) {
+                String pkg = key.substring(CarPlayCustomApps.PREFIX_PKG.length());
+                GridEntry ge = customMap.get(pkg);
+                if (ge != null) gridEntries.add(ge);
+            }
+        }
+        boolean hasSettings = false;
+        for (int i = 0; i < gridEntries.size(); i++) {
+            if ("settings".equals(gridEntries.get(i).id)) {
+                hasSettings = true;
+                break;
+            }
+        }
+        if (!hasSettings) {
+            GridEntry settingsEntry = builtinMap.get("settings");
+            if (settingsEntry != null) gridEntries.add(settingsEntry);
+        }
+
         ensureGridArrays();
         pageCount = firstGridPageIndex() + Math.max(1, (gridEntries.size() + 7) / 8);
         int maxPage = Math.max(0, pageCount - 1);
@@ -2472,9 +2519,19 @@ public class CarPlayDesktopView extends View {
         managerSwitchW = clamp(managerRowH * 0.72f, 44f, 70f);
         managerSwitchH = managerSwitchW * 0.56f;
         managerSwitchRight = managerListRight - managerRowPad;
+        managerOrderBtnSize = clamp(managerRowH * 0.44f, 28f, 40f);
+        managerOrderGap = clamp(managerOrderBtnSize * 0.18f, 4f, 7f);
+        float downRight = managerSwitchRight - managerSwitchW - managerOrderGap;
+        managerOrderDownRight = downRight;
+        managerOrderUpRight = downRight - managerOrderBtnSize - managerOrderGap;
+        float upLeft = managerOrderUpRight - managerOrderBtnSize;
         managerTextMaxW = Math.max(60f,
-                managerSwitchRight - managerSwitchW - managerRowPad * 0.6f
-                        - managerTextX);
+                upLeft - managerOrderGap - managerTextX);
+        float resetH = clamp(overlayBackRect.height() * 0.78f, 30f, 44f);
+        float resetW = clamp(resetH * 2.55f, 88f, 138f);
+        managerResetRect.set(contentW - pagePad - resetW,
+                overlayBackRect.centerY() - resetH * 0.5f,
+                contentW - pagePad, overlayBackRect.centerY() + resetH * 0.5f);
         if (managerAppsLoaded) rebuildManagerRows();
     }
 
@@ -2492,7 +2549,10 @@ public class CarPlayDesktopView extends View {
         for (int i = 0; i < n; i++) {
             CarPlayCustomApps.AppEntry e = managerApps.get(i);
             managerTitle[i] = ellipsize(e.label, bold, maxW);
-            managerSub[i] = ellipsize(e.pkg, medium, maxW);
+            String subText = e.isBuiltin
+                    ? (e.canHide ? "内置图标 · 可隐藏/排序" : "内置图标 · 常驻桌面")
+                    : e.pkg;
+            managerSub[i] = ellipsize(subText, medium, maxW);
             managerEnabled[i] = e.enabled;
         }
         managerMaxScroll = Math.max(0f, n * managerRowH - managerListH);
@@ -2505,7 +2565,7 @@ public class CarPlayDesktopView extends View {
         }
     }
 
-    private void startManagerLoad() {
+    private void loadManagerApps() {
         final int generation = ++managerLoadGeneration;
         managerAppsLoaded = false;
         final int px = Math.max(32, managerIconPx);
@@ -2517,7 +2577,7 @@ public class CarPlayDesktopView extends View {
             @Override
             public void run() {
                 final List<CarPlayCustomApps.AppEntry> loaded =
-                        CarPlayCustomApps.queryLaunchableApps(loadContext);
+                        CarPlayCustomApps.queryManagerApps(loadContext);
                 final int count = loaded.size();
                 final Bitmap[] icons = new Bitmap[count];
                 if (count > 0) {
@@ -2526,8 +2586,13 @@ public class CarPlayDesktopView extends View {
                     loader.setDarkMode(iconDark);
                     for (int i = 0; i < count; i++) {
                         try {
-                            icons[i] = loader.getPackageIcon(
-                                    loadContext, loaded.get(i).pkg, px);
+                            CarPlayCustomApps.AppEntry e = loaded.get(i);
+                            if (e.isBuiltin) {
+                                icons[i] = loader.getIcon(e.builtinId, px);
+                            } else {
+                                icons[i] = loader.getPackageIcon(
+                                        loadContext, e.pkg, px);
+                            }
                         } catch (Throwable ignored) {
                             icons[i] = null;
                         }
@@ -2554,11 +2619,22 @@ public class CarPlayDesktopView extends View {
     private void onManagerRowClick(int index) {
         if (index < 0 || index >= managerApps.size()) return;
         CarPlayCustomApps.AppEntry e = managerApps.get(index);
-        boolean now = CarPlayCustomApps.togglePackage(context, e.pkg);
-        e.enabled = now;
-        if (index < managerEnabled.length) managerEnabled[index] = now;
-        invalidate();
-        ensureFrame();
+        if (e.isBuiltin) {
+            if (!e.canHide) return;
+            CarPlayCustomApps.toggleBuiltinVisible(context, e.builtinId);
+        } else {
+            CarPlayCustomApps.togglePackage(context, e.pkg);
+        }
+        loadManagerApps();
+    }
+
+    private void onManagerMove(int index, int delta) {
+        if (index < 0 || index >= managerApps.size()) return;
+        CarPlayCustomApps.AppEntry e = managerApps.get(index);
+        if (!e.enabled) return;
+        if (CarPlayCustomApps.moveVisibleKey(context, e.unifiedKey(), delta)) {
+            loadManagerApps();
+        }
     }
 
     private void syncIconModes() {
@@ -3216,9 +3292,63 @@ public class CarPlayDesktopView extends View {
             newId = "auraplay";
             newLabel = "AuraPlay";
             newPkg = PKG_AURAPLAY;
+        } else if (mediaPkg.contains("netease")) {
+            newId = "netease";
+            newLabel = "网易云音乐";
+            newPkg = PKG_NETEASE;
+        } else if (mediaPkg.contains("kugou")) {
+            newId = "kugou";
+            newLabel = "酷狗音乐";
+            newPkg = PKG_KUGOU;
+        } else if (mediaPkg.contains("kuwo")) {
+            newId = "kuwo";
+            newLabel = "酷我音乐";
+            newPkg = PKG_KUWO;
+        } else if (mediaPkg.contains("cmccwm") || mediaPkg.contains("migu")) {
+            newId = "migu";
+            newLabel = "咪咕音乐";
+            newPkg = PKG_MIGU;
+        } else if (mediaPkg.contains("ximalaya")) {
+            newId = "ximalaya";
+            newLabel = "喜马拉雅";
+            newPkg = PKG_XIMALAYA;
+        } else if (mediaPkg.contains("shinyv") || mediaPkg.contains("cnr")) {
+            newId = "yunting";
+            newLabel = "云听";
+            newPkg = "com.shinyv.cnr";
+        } else if (mediaPkg.contains("com.xs.fm")) {
+            newId = "fanqiefm";
+            newLabel = "番茄畅听";
+            newPkg = "com.xs.fm";
+        } else if (mediaPkg.contains("fandengreader")) {
+            newId = "fanshu";
+            newLabel = "帆书";
+            newPkg = "io.dushu.fandengreader";
+        } else if (mediaPkg.contains("com.miui.fm") || mediaPkg.contains("qtradio")) {
+            newId = "qingting";
+            newLabel = "蜻蜓FM";
+            newPkg = "com.miui.fm";
+        } else if (mediaPkg.contains("com.ifeng.fhdt")) {
+            newId = "ifengfm";
+            newLabel = "凤凰FM";
+            newPkg = "com.ifeng.fhdt";
+        } else if (isAudiobookPackage(mediaPkg)) {
+            newId = "audiobooks";
+            newLabel = "有声书";
+            newPkg = PKG_XIMALAYA;
+        } else if (CarPlayMediaBrowser.isMediaPackage(mediaPkg)
+                || isRadioPackage(mediaPkg)) {
+            newId = "music";
+            newLabel = "音乐";
+            newPkg = PKG_HEYTAP;
         }
         if (newId == null) return;
-        if (newId.equals(slotIds[1]) && SLOT_APP == slotKinds[1]) return;
+        if (!"music".equals(newId) && !"audiobooks".equals(newId)) {
+            newPkg = firstInstalledPackage(packageCandidatesFor(newId), newPkg);
+        }
+        if (newId.equals(slotIds[1]) && SLOT_APP == slotKinds[1]) {
+            if (mediaPkg.equals(slotPackages[1])) return;
+        }
         slotIds[1] = newId;
         slotLabels[1] = newLabel;
         slotPackages[1] = newPkg;
@@ -3227,23 +3357,83 @@ public class CarPlayDesktopView extends View {
         invalidate();
     }
 
+    private static boolean isAudiobookPackage(String mediaPkg) {
+        if (mediaPkg == null) return false;
+        String lower = mediaPkg.toLowerCase(java.util.Locale.ROOT);
+        return lower.contains("audiobook") || lower.contains("books")
+                || lower.contains("ting.mp3");
+    }
+
+    private static boolean isRadioPackage(String mediaPkg) {
+        if (mediaPkg == null) return false;
+        String lower = mediaPkg.toLowerCase(java.util.Locale.ROOT);
+        return lower.contains("radio") || lower.contains("fm")
+                || lower.contains("qtradio");
+    }
+
     private static String mediaIconId(String mediaPkg) {
         if (mediaPkg != null) {
             if (mediaPkg.contains("qqmusic")) return "qqmusic";
             if (mediaPkg.contains("luna") || mediaPkg.contains("qishui")) return "qishui";
             if (mediaPkg.contains("btm.m.auraplayer")) return "auraplay";
+            if (mediaPkg.contains("netease")) return "netease";
+            if (mediaPkg.contains("kugou")) return "kugou";
+            if (mediaPkg.contains("kuwo")) return "kuwo";
+            if (mediaPkg.contains("cmccwm") || mediaPkg.contains("migu")) return "migu";
+            if (mediaPkg.contains("ximalaya")) return "ximalaya";
+            if (mediaPkg.contains("shinyv") || mediaPkg.contains("cnr")) return "yunting";
+            if (mediaPkg.contains("com.xs.fm")) return "fanqiefm";
+            if (mediaPkg.contains("fandengreader")) return "fanshu";
+            if (mediaPkg.contains("com.miui.fm") || mediaPkg.contains("qtradio")) return "qingting";
+            if (mediaPkg.contains("com.ifeng.fhdt")) return "ifengfm";
+            if (isAudiobookPackage(mediaPkg)) return "audiobooks";
+            if (isRadioPackage(mediaPkg)) return "music";
         }
         return "music";
     }
 
     private static boolean isMusicId(String id) {
-        return "music".equals(id) || "qqmusic".equals(id) || "qishui".equals(id);
+        return "music".equals(id) || "qqmusic".equals(id) || "qishui".equals(id)
+                || "netease".equals(id) || "kugou".equals(id)
+                || "kuwo".equals(id) || "migu".equals(id)
+                || "ximalaya".equals(id)
+                || "yunting".equals(id) || "fanqiefm".equals(id)
+                || "fanshu".equals(id) || "qingting".equals(id)
+                || "ifengfm".equals(id);
     }
 
-    private static String musicPkgForId(String id) {
-        if ("qqmusic".equals(id)) return PKG_QQMUSIC;
+    private String musicPkgForId(String id) {
+        if ("qqmusic".equals(id)) {
+            return firstInstalledPackage(packageCandidatesFor(id), PKG_QQMUSIC);
+        }
         if ("qishui".equals(id)) return PKG_QISHUI;
+        if ("netease".equals(id)
+                || "kugou".equals(id)
+                || "kuwo".equals(id)
+                || "migu".equals(id)
+                || "ximalaya".equals(id)
+                || "yunting".equals(id)
+                || "fanqiefm".equals(id)
+                || "fanshu".equals(id)
+                || "qingting".equals(id)
+                || "ifengfm".equals(id)) {
+            return firstInstalledPackage(packageCandidatesFor(id),
+                    packageCandidatesFor(id)[0]);
+        }
         return PKG_HEYTAP;
+    }
+
+    private String firstInstalledPackage(String[] candidates, String fallback) {
+        if (candidates != null) {
+            for (int i = 0; i < candidates.length; i++) {
+                String cand = candidates[i];
+                if (cand != null && cand.length() > 0
+                        && isPackageInstalled(cand)) {
+                    return cand;
+                }
+            }
+        }
+        return fallback;
     }
 
     private void showBanner(String iconId, String title, String sub) {
@@ -3260,7 +3450,13 @@ public class CarPlayDesktopView extends View {
             bannerSpeakText = "";
         }
         bannerIsMedia = "music".equals(id) || "qqmusic".equals(id)
-                || "qishui".equals(id) || "nowplaying".equals(id);
+                || "qishui".equals(id) || "nowplaying".equals(id)
+                || "netease".equals(id) || "kugou".equals(id)
+                || "kuwo".equals(id) || "migu".equals(id)
+                || "ximalaya".equals(id) || "auraplay".equals(id)
+                || "yunting".equals(id) || "fanqiefm".equals(id)
+                || "fanshu".equals(id) || "qingting".equals(id)
+                || "ifengfm".equals(id);
         bannerRawTitle = t;
         bannerRawSub = s;
         layoutBanner();
@@ -6313,7 +6509,7 @@ public class CarPlayDesktopView extends View {
         bold.setTextSize(overlayBackTextSize * 1.15f);
         bold.setColor(theme.primaryText());
         scaleAlpha(bold, alpha);
-        c.drawText("自定义车机应用", overlayBackRect.right + pagePad,
+        c.drawText("车机应用管理", overlayBackRect.right + pagePad,
                 overlayBackRect.centerY() + overlayBackTextSize * 0.42f, bold);
 
         float summarySize = clamp(overlayBackTextSize * 0.82f, 12f, 20f);
@@ -6321,8 +6517,29 @@ public class CarPlayDesktopView extends View {
         medium.setTextSize(summarySize);
         medium.setColor(theme.secondaryText());
         scaleAlpha(medium, alpha);
-        c.drawText(settingsAppsSummary, contentW - pagePad,
-                overlayBackRect.centerY() + summarySize * 0.35f, medium);
+        float summaryRight = managerResetRect.left - pagePad * 0.45f;
+        if (summaryRight > overlayBackRect.right + pagePad + bold.measureText("车机应用管理")) {
+            c.drawText(settingsAppsSummary, summaryRight,
+                    overlayBackRect.centerY() + summarySize * 0.35f, medium);
+        }
+
+        float resetRad = managerResetRect.height() * 0.5f;
+        drawLiquidGlass(c, managerResetRect, resetRad, true, contentLeft, alpha,
+                theme.glassPillBg());
+        stroke.setStyle(Paint.Style.STROKE);
+        stroke.setStrokeWidth(1.2f);
+        stroke.setColor(theme.accentBlue());
+        scaleAlpha(stroke, alpha);
+        c.drawRoundRect(managerResetRect, resetRad, resetRad, stroke);
+        if (isHitPressed(HIT_SETTINGS_APPS_RESET, 0)) {
+            drawPressHighlight(c, managerResetRect, resetRad, 1f, alpha);
+        }
+        medium.setTextAlign(Paint.Align.CENTER);
+        medium.setTextSize(clamp(managerResetRect.height() * 0.42f, 12f, 18f));
+        medium.setColor(theme.primaryText());
+        scaleAlpha(medium, alpha);
+        c.drawText("恢复默认", managerResetRect.centerX(),
+                managerResetRect.centerY() + medium.getTextSize() * 0.35f, medium);
 
         float prune = radiusCard;
         drawLiquidGlass(c, settingsPanelRect, prune, false, contentLeft, alpha);
@@ -6395,21 +6612,42 @@ public class CarPlayDesktopView extends View {
 
             boolean on = i < managerEnabled.length
                     ? managerEnabled[i] : entry.enabled;
+            if (entry.enabled) {
+                float orderR = managerOrderBtnSize * 0.5f;
+                drawManagerOrderButton(c, managerOrderUpRight - orderR, cy,
+                        orderR, true, HIT_SETTINGS_APP_UP, i, alpha);
+                drawManagerOrderButton(c, managerOrderDownRight - orderR, cy,
+                        orderR, false, HIT_SETTINGS_APP_DOWN, i, alpha);
+            }
             float swLeft = managerSwitchRight - managerSwitchW;
             float swTop = cy - managerSwitchH * 0.5f;
             tmpRect.set(swLeft, swTop,
                     managerSwitchRight, swTop + managerSwitchH);
-            fill.setStyle(Paint.Style.FILL);
-            fill.setColor(on ? 0xFF34C759
-                    : (theme.isDarkMode() ? 0xFF3A3A3C : 0xFFD1D1D6));
-            scaleAlpha(fill, alpha);
-            float srad = managerSwitchH * 0.5f;
-            c.drawRoundRect(tmpRect, srad, srad, fill);
-            float knobR = managerSwitchH * 0.5f - Math.max(2f, managerIconSize * 0.035f);
-            float knobCx = on ? managerSwitchRight - srad : swLeft + srad;
-            fill.setColor(0xFFFFFFFF);
-            scaleAlpha(fill, alpha);
-            c.drawCircle(knobCx, cy, knobR, fill);
+            if (!entry.canHide) {
+                float srad = managerSwitchH * 0.5f;
+                fill.setStyle(Paint.Style.FILL);
+                fill.setColor(theme.isDarkMode() ? 0x2EFFFFFF : 0x18000000);
+                scaleAlpha(fill, alpha);
+                c.drawRoundRect(tmpRect, srad, srad, fill);
+                medium.setTextAlign(Paint.Align.CENTER);
+                medium.setTextSize(clamp(managerSwitchH * 0.62f, 10f, 15f));
+                medium.setColor(theme.secondaryText());
+                scaleAlpha(medium, alpha);
+                c.drawText("常驻", tmpRect.centerX(),
+                        cy + medium.getTextSize() * 0.35f, medium);
+            } else {
+                fill.setStyle(Paint.Style.FILL);
+                fill.setColor(on ? 0xFF34C759
+                        : (theme.isDarkMode() ? 0xFF3A3A3C : 0xFFD1D1D6));
+                scaleAlpha(fill, alpha);
+                float srad = managerSwitchH * 0.5f;
+                c.drawRoundRect(tmpRect, srad, srad, fill);
+                float knobR = managerSwitchH * 0.5f - Math.max(2f, managerIconSize * 0.035f);
+                float knobCx = on ? managerSwitchRight - srad : swLeft + srad;
+                fill.setColor(0xFFFFFFFF);
+                scaleAlpha(fill, alpha);
+                c.drawCircle(knobCx, cy, knobR, fill);
+            }
 
             stroke.setStyle(Paint.Style.STROKE);
             stroke.setStrokeWidth(1f);
@@ -6419,6 +6657,34 @@ public class CarPlayDesktopView extends View {
                     managerListRight - managerRowPad, rowBottom, stroke);
         }
         c.restore();
+    }
+
+    private void drawManagerOrderButton(Canvas c, float cx, float cy, float r,
+                                        boolean up, int hitCat, int rowIdx,
+                                        int alpha) {
+        if (r <= 0f) return;
+        drawGlassCircle(c, cx, cy, r, theme.glassPillBg(), true,
+                contentLeft, alpha);
+        if (isHitPressed(hitCat, rowIdx)) {
+            drawPressCircleHighlight(c, cx, cy, r, 1f, alpha);
+        }
+        float g = r * 0.43f;
+        tmpPath.reset();
+        if (up) {
+            tmpPath.moveTo(cx, cy - g * 0.95f);
+            tmpPath.lineTo(cx - g * 0.95f, cy + g * 0.58f);
+            tmpPath.lineTo(cx + g * 0.95f, cy + g * 0.58f);
+        } else {
+            tmpPath.moveTo(cx - g * 0.95f, cy - g * 0.58f);
+            tmpPath.lineTo(cx + g * 0.95f, cy - g * 0.58f);
+            tmpPath.lineTo(cx, cy + g * 0.95f);
+        }
+        tmpPath.close();
+        fill.setStyle(Paint.Style.FILL);
+        fill.setColor(theme.primaryText());
+        scaleAlpha(fill, alpha);
+        c.drawPath(tmpPath, fill);
+        fill.setAlpha(255);
     }
 
     private void drawTriSegmentedControl(Canvas c, RectF first, RectF second,
@@ -6499,6 +6765,51 @@ public class CarPlayDesktopView extends View {
         invalidate();
     }
 
+    private static boolean isShortVideoPackage(String pkg) {
+        if (pkg == null || pkg.length() == 0) return false;
+        for (int i = 0; i < SHORT_VIDEO_PKGS.length; i++) {
+            if (SHORT_VIDEO_PKGS[i].equals(pkg)) return true;
+        }
+        return pkg.startsWith("com.ss.android.ugc.aweme")
+                || pkg.startsWith("com.ss.android.yumme")
+                || pkg.startsWith("com.gifshow.kuaishou")
+                || pkg.startsWith("com.kuaishou.nebula")
+                || pkg.startsWith("com.smile.gifmaker");
+    }
+
+    /**
+     * OCar+ CarKeyEventHandler parity: steering-wheel media next/prev swipes
+     * the short-video feed (Douyin / Kuaishou) instead of skipping tracks.
+     */
+    private boolean handleShortVideoMediaKey(boolean next) {
+        if (activeOverlay != OVERLAY_EMBEDDED_APP) return false;
+        if (!isShortVideoPackage(lastEmbeddedPkg)) return false;
+        int appDid = SurfaceProvider.getAppDisplayId();
+        if (appDid <= 0) {
+            Log.i(TAG, "short-video media key ignored: appDisplayId invalid");
+            return true;
+        }
+        int appW = SurfaceProvider.getAppWidth();
+        int appH = SurfaceProvider.getAppHeight();
+        if (appW <= 0 || appH <= 0) {
+            int pad = Math.round(clamp(dockW * 0.08f, 6f, 11f));
+            appW = Math.max(1, Math.round(contentW) - pad - Math.round(pad * 0.5f));
+            appH = Math.max(1, layoutH - pad * 2);
+        }
+        int cx = appW / 2;
+        int yTop = appH * 25 / 100;
+        int yBottom = appH * 75 / 100;
+        String cmd = next
+                ? "input -d " + appDid + " swipe " + cx + " " + yBottom
+                        + " " + cx + " " + yTop + " 180"
+                : "input -d " + appDid + " swipe " + cx + " " + yTop
+                        + " " + cx + " " + yBottom + " 180";
+        Log.i(TAG, "short-video media key " + (next ? "next" : "prev")
+                + " swipe pkg=" + lastEmbeddedPkg + " cmd=" + cmd);
+        runRootCommand(cmd);
+        return true;
+    }
+
     private void sendMediaKey(int keyCode) {
         if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
             if (mediaBrowser != null) mediaBrowser.playPause();
@@ -6520,9 +6831,11 @@ public class CarPlayDesktopView extends View {
                 sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
                 return true;
             case KeyEvent.KEYCODE_MEDIA_NEXT:
+                if (handleShortVideoMediaKey(true)) return true;
                 sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT);
                 return true;
             case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+                if (handleShortVideoMediaKey(false)) return true;
                 sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS);
                 return true;
             case KeyEvent.KEYCODE_VOICE_ASSIST:
@@ -7721,12 +8034,32 @@ public class CarPlayDesktopView extends View {
             }
             if (activeOverlay == OVERLAY_SETTINGS) {
                 if (settingsSubPage == 1) {
+                    if (managerResetRect.contains(lx, ly)) {
+                        return pack(HIT_SETTINGS_APPS_RESET, 0);
+                    }
                     if (lx >= managerListLeft && lx <= managerListRight
                             && ly >= managerListTop && ly <= managerListBottom) {
                         float rel = ly - managerListTop + listScrollSpring.value;
                         if (rel >= 0f) {
                             int idx = (int) (rel / Math.max(1f, managerRowH));
                             if (idx >= 0 && idx < managerApps.size()) {
+                                CarPlayCustomApps.AppEntry entry = managerApps.get(idx);
+                                if (entry.enabled) {
+                                    float rowTop = managerListTop + idx * managerRowH
+                                            - listScrollSpring.value;
+                                    float cy = rowTop + managerRowH * 0.5f;
+                                    float half = managerOrderBtnSize * 0.5f;
+                                    if (lx >= managerOrderUpRight - managerOrderBtnSize
+                                            && lx <= managerOrderUpRight
+                                            && ly >= cy - half && ly <= cy + half) {
+                                        return pack(HIT_SETTINGS_APP_UP, idx);
+                                    }
+                                    if (lx >= managerOrderDownRight - managerOrderBtnSize
+                                            && lx <= managerOrderDownRight
+                                            && ly >= cy - half && ly <= cy + half) {
+                                        return pack(HIT_SETTINGS_APP_DOWN, idx);
+                                    }
+                                }
                                 return pack(HIT_SETTINGS_APP_ROW, idx);
                             }
                         }
@@ -8014,13 +8347,24 @@ public class CarPlayDesktopView extends View {
                     managerDragging = false;
                     managerCanScroll = false;
                     listScrollSpring.snap(0f);
-                    startManagerLoad();
+                    loadManagerApps();
                     invalidate();
                     ensureFrame();
                 }
                 break;
             case HIT_SETTINGS_APP_ROW:
                 onManagerRowClick(index);
+                break;
+            case HIT_SETTINGS_APP_UP:
+                onManagerMove(index, -1);
+                break;
+            case HIT_SETTINGS_APP_DOWN:
+                onManagerMove(index, 1);
+                break;
+            case HIT_SETTINGS_APPS_RESET:
+                CarPlayCustomApps.resetLayout(context);
+                showBanner("settings", "已恢复默认桌面布局", "");
+                loadManagerApps();
                 break;
             case HIT_BANNER:
                 if (bannerIsMessage && bannerSpeakText != null
@@ -8090,6 +8434,10 @@ public class CarPlayDesktopView extends View {
         GridEntry entry = gridEntries.get(idx);
         String id = entry.id;
         String label = entry.label;
+        if ("oem".equals(id)) {
+            returnToOemCar();
+            return;
+        }
         if (entry.isCustom) {
             setSlot(2, "pkg:" + entry.pkg, entry.label, entry.pkg, SLOT_APP);
             launchPackageOnDisplay(entry.label, entry.pkg);
@@ -8136,12 +8484,33 @@ public class CarPlayDesktopView extends View {
             setSlot(0, "amap", label, PKG_AMAP, SLOT_APP);
             showBanner("amap", "正在打开高德地图", "高德地图");
             launchApp("amap", label, PKG_AMAP);
+        } else if ("baidumap".equals(id)) {
+            setSlot(0, "baidumap", label, PKG_BAIDUMAP, SLOT_APP);
+            showBanner("baidumap", "正在打开" + label, label);
+            launchApp("baidumap", label, PKG_BAIDUMAP);
+        } else if ("tencentmap".equals(id)) {
+            setSlot(0, "tencentmap", label, PKG_TENCENTMAP, SLOT_APP);
+            showBanner("tencentmap", "正在打开" + label, label);
+            launchApp("tencentmap", label, PKG_TENCENTMAP);
+        } else if ("weather".equals(id)) {
+            String pkg = firstInstalledPackage(packageCandidatesFor(id), PKG_WEATHER);
+            setSlot(2, "weather", label, pkg, SLOT_APP);
+            showBanner("weather", "正在打开" + label, label);
+            launchApp("weather", label, pkg);
         } else if ("auraplay".equals(id)) {
             setSlot(1, "auraplay", "AuraPlay", PKG_AURAPLAY, SLOT_APP);
             showBanner("auraplay", "正在打开 AuraPlay", "AuraPlay");
             launchAuraPlay();
         } else if (isMusicId(id)) {
             openMusicApp(id, label, musicPkgForId(id), originX, originY);
+        } else if ("wemeet".equals(id) || "feishu".equals(id)
+                || "dingtalk".equals(id) || "zoom".equals(id)
+                || "smarthome".equals(id)) {
+            String pkg = firstInstalledPackage(packageCandidatesFor(id),
+                    packageCandidatesFor(id)[0]);
+            setSlot(2, id, label, pkg, SLOT_APP);
+            showBanner(id, "正在打开" + label, label);
+            launchApp(id, label, pkg);
         } else if ("messages".equals(id)
                 || "podcasts".equals(id) || "audiobooks".equals(id)
                 || "calendar".equals(id)) {
@@ -8250,6 +8619,16 @@ public class CarPlayDesktopView extends View {
         setSlot(1, id, label, chosenPkg, SLOT_APP);
         if ("qishui".equals(id)) mediaAppIconId = "qishui";
         else if ("qqmusic".equals(id)) mediaAppIconId = "qqmusic";
+        else if ("netease".equals(id)) mediaAppIconId = "netease";
+        else if ("kugou".equals(id)) mediaAppIconId = "kugou";
+        else if ("kuwo".equals(id)) mediaAppIconId = "kuwo";
+        else if ("migu".equals(id)) mediaAppIconId = "migu";
+        else if ("ximalaya".equals(id)) mediaAppIconId = "ximalaya";
+        else if ("yunting".equals(id)) mediaAppIconId = "yunting";
+        else if ("fanqiefm".equals(id)) mediaAppIconId = "fanqiefm";
+        else if ("fanshu".equals(id)) mediaAppIconId = "fanshu";
+        else if ("qingting".equals(id)) mediaAppIconId = "qingting";
+        else if ("ifengfm".equals(id)) mediaAppIconId = "ifengfm";
         else mediaAppIconId = "music";
         if (mediaBrowser != null) mediaBrowser.connectPackage(chosenPkg, label);
         returnToMusicBrowse = false;
@@ -8814,6 +9193,29 @@ public class CarPlayDesktopView extends View {
         ensureFrame();
     }
 
+    private void returnToOemCar() {
+        showBanner("oem", "正在返回原车系统…", "返回原车");
+        uiHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Intent stopIntent = new Intent("com.n.ocarhost.action.STOP");
+                    stopIntent.setPackage(context.getPackageName());
+                    context.startService(stopIntent);
+                } catch (Throwable ignored) {
+                }
+                runRootCommand(
+                        "P=/data/local/tmp/carplay; "
+                        + "if [ -f $P/wireless_daemon.pid ]; then "
+                        + "kill -TERM $(cat $P/wireless_daemon.pid) 2>/dev/null; "
+                        + "rm -f $P/wireless_daemon.pid; fi; "
+                        + "if [ -f $P/daemon.pid ]; then "
+                        + "kill -TERM $(cat $P/daemon.pid) 2>/dev/null; fi; "
+                        + "pkill -TERM -f carplay_usb_daemon 2>/dev/null");
+            }
+        }, 260L);
+    }
+
     private void finishToCar() {
         if (activeOverlay != OVERLAY_NONE) {
             closeOverlay();
@@ -8947,7 +9349,7 @@ public class CarPlayDesktopView extends View {
 
     private static String[] packageCandidatesFor(String id) {
         if ("amap".equals(id) || "maps".equals(id)) {
-            return new String[]{PKG_AMAP};
+            return new String[]{PKG_AMAP, "com.autonavi.amapauto"};
         }
         if ("music".equals(id)) {
             return new String[]{
@@ -8955,10 +9357,76 @@ public class CarPlayDesktopView extends View {
             };
         }
         if ("qqmusic".equals(id)) {
-            return new String[]{PKG_QQMUSIC};
+            return new String[]{PKG_QQMUSIC, "com.tencent.qqmusiccar",
+                    "com.tencent.qqmusicpad"};
         }
         if ("qishui".equals(id)) {
             return new String[]{PKG_QISHUI};
+        }
+        if ("baidumap".equals(id)) {
+            return new String[]{
+                    "com.baidu.BaiduMap", "com.baidu.naviauto", "com.baidu.mapauto"
+            };
+        }
+        if ("tencentmap".equals(id)) {
+            return new String[]{"com.tencent.map", "com.tencent.wecarnavi"};
+        }
+        if ("netease".equals(id)) {
+            return new String[]{
+                    "com.netease.cloudmusic", "com.netease.cloudmusic.iot"
+            };
+        }
+        if ("kugou".equals(id)) {
+            return new String[]{
+                    "com.kugou.android", "com.kugou.android.lite", "com.kugou.android.auto"
+            };
+        }
+        if ("kuwo".equals(id)) {
+            return new String[]{
+                    "cn.kuwo.player", "cn.kuwo.kwmusiccar", "cn.kuwo.kwmusichd"
+            };
+        }
+        if ("migu".equals(id)) {
+            return new String[]{"cmccwm.mobilemusic"};
+        }
+        if ("ximalaya".equals(id)) {
+            return new String[]{"com.ximalaya.ting.android", "com.ximalaya.ting.lite"};
+        }
+        if ("yunting".equals(id)) {
+            return new String[]{"com.shinyv.cnr"};
+        }
+        if ("fanqiefm".equals(id)) {
+            return new String[]{"com.xs.fm", "com.xs.fm.lite"};
+        }
+        if ("fanshu".equals(id)) {
+            return new String[]{"io.dushu.fandengreader"};
+        }
+        if ("qingting".equals(id)) {
+            return new String[]{"com.miui.fm", "fm.qingting.qtradio"};
+        }
+        if ("ifengfm".equals(id)) {
+            return new String[]{"com.ifeng.fhdt"};
+        }
+        if ("wemeet".equals(id)) {
+            return new String[]{"com.tencent.wemeet.app"};
+        }
+        if ("feishu".equals(id)) {
+            return new String[]{"com.ss.android.lark"};
+        }
+        if ("dingtalk".equals(id)) {
+            return new String[]{"com.alibaba.android.rimet"};
+        }
+        if ("zoom".equals(id)) {
+            return new String[]{"us.zoom.videomeetings"};
+        }
+        if ("smarthome".equals(id)) {
+            return new String[]{"com.xiaomi.smarthome"};
+        }
+        if ("weather".equals(id)) {
+            return new String[]{
+                    "com.coloros.weather2", "com.miui.weather2", "com.heytap.weather",
+                    "com.samsung.android.weather", "com.google.android.apps.weather"
+            };
         }
         if ("phone".equals(id)) {
             return new String[]{

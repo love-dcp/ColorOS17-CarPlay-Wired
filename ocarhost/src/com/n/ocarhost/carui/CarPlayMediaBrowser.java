@@ -55,6 +55,54 @@ public final class CarPlayMediaBrowser {
     private static final String LOCAL_APP_NAME = "本机音乐";
     private static final int ICON_MAX_PX = 96;
 
+    /** OCar+ certified / popular media packages recognized for icons and slots. */
+    private static final String[] MEDIA_PACKAGES = {
+            "com.tencent.qqmusic",
+            "com.tencent.qqmusiccar",
+            "com.netease.cloudmusic",
+            "com.netease.cloudmusic.iot",
+            "com.kugou.android",
+            "com.kugou.android.lite",
+            "com.kugou.android.auto",
+            "cn.kuwo.player",
+            "cn.kuwo.kwmusiccar",
+            "cn.kuwo.kwmusichd",
+            "cmccwm.mobilemusic",
+            "com.ximalaya.ting.android",
+            "com.luna.music",
+            "btm.m.auraplayer",
+            "btm.m.auraplayer.share",
+            "com.heytap.music",
+            "com.miui.player",
+            "com.apple.android.music",
+            "com.salt.music",
+            "com.maxmpz.audioplayer",
+            "cn.wenyu.bodian",
+            "com.spotify.music",
+            "com.google.android.apps.youtube.music",
+            "com.google.android.music",
+            "com.amazon.mp3",
+            "com.tencent.qqmusicpad",
+            "com.ximalaya.ting.lite",
+            "com.miui.fm",
+            "com.tingtingfm.app",
+            "io.dushu.fandengreader",
+            "com.xs.fm.lite",
+            "com.sinyee.babybus.story",
+            "com.baidu.netdisk",
+            "com.kugou.tv.android",
+            "com.kugou.android.elder",
+            "com.netease.cloudmusic.lite"
+    };
+
+    public static boolean isMediaPackage(String pkg) {
+        if (pkg == null || pkg.length() == 0) return false;
+        for (int i = 0; i < MEDIA_PACKAGES.length; i++) {
+            if (MEDIA_PACKAGES[i].equals(pkg)) return true;
+        }
+        return false;
+    }
+
     /** One row / tab entry in the browsable media tree. */
     public static final class BrowseItem {
         public String mediaId;
@@ -372,6 +420,11 @@ public final class CarPlayMediaBrowser {
         if ("com.netease.cloudmusic".equals(pkg)) {
             return new ComponentName("com.netease.cloudmusic",
                     "com.netease.cloudmusic.module.ucar.UCarService");
+        }
+        if ("com.tencent.qqmusic".equals(pkg)
+                || "com.tencent.qqmusiccar".equals(pkg)) {
+            return new ComponentName(pkg,
+                    "com.tencent.qqmusic.third.api.QQMusicApiService");
         }
         return null;
     }

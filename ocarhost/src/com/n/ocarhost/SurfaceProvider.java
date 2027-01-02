@@ -51,6 +51,14 @@ public class SurfaceProvider extends ContentProvider {
         return appDisplayId;
     }
 
+    public static int getAppWidth() {
+        return appWidth;
+    }
+
+    public static int getAppHeight() {
+        return appHeight;
+    }
+
     public static void setAppDisplayId(int did) {
         appDisplayId = did;
         AppDisplayListener l = appDisplayListener;

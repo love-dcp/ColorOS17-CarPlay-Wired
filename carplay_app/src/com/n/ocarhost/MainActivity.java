@@ -96,7 +96,7 @@ public class MainActivity extends Activity {
             if (vn != null && vn.length() > 0) return "V" + vn;
         } catch (Throwable ignored) {
         }
-        return "V2.1.29";
+        return "V2.1.32";
     }
 
     private LinearLayout buildContent() {

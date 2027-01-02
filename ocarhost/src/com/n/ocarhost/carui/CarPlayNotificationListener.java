@@ -62,7 +62,43 @@ public class CarPlayNotificationListener extends NotificationListenerService {
             "com.luna.music",
             "btm.m.auraplayer",
             "com.kugou.android",
-            "cn.kuwo.player"
+            "cn.kuwo.player",
+            "cmccwm.mobilemusic",
+            "com.kugou.android.lite",
+            "com.kugou.android.auto",
+            "com.tencent.qqmusiccar",
+            "cn.kuwo.kwmusiccar",
+            "cn.kuwo.kwmusichd",
+            "com.netease.cloudmusic.iot",
+            "com.apple.android.music",
+            "com.salt.music",
+            "com.maxmpz.audioplayer",
+            "cn.wenyu.bodian",
+            "com.tencent.qqmusicpad",
+            "com.shinyv.cnr",
+            "com.xs.fm",
+            "com.miui.fm",
+            "com.ifeng.fhdt",
+            "com.netease.cloudmusic.lite"
+    };
+
+    private static final String[] MESSAGE_PKGS = {
+            "com.tencent.mm",
+            "com.tencent.mobileqq",
+            "com.tencent.tim",
+            "com.tencent.qqlite",
+            "com.tencent.mobileqqi",
+            "com.android.mms",
+            "com.google.android.apps.messaging",
+            "com.samsung.android.messaging",
+            "com.tencent.wework",
+            "com.alibaba.android.rimet",
+            "com.ss.android.lark",
+            "com.tencent.wemeet.app",
+            "us.zoom.videomeetings",
+            "com.teamtalk.im",
+            "com.xtc.watch",
+            "com.xiaomi.smarthome"
     };
 
     private static final String[] TIMER_PKGS = {
@@ -80,6 +116,7 @@ public class CarPlayNotificationListener extends NotificationListenerService {
 
     private static final String[] DELIVERY_PKGS = {
             "com.sankuai.meituan",
+            "com.meituan.phoenix",
             "me.ele",
             "com.sdu.didi.psnger",
             "com.jingdong.app.mall"
@@ -99,6 +136,35 @@ public class CarPlayNotificationListener extends NotificationListenerService {
             if (LYRIC_TICKER_PKGS[i].equals(pkg)) return true;
         }
         return false;
+    }
+
+    public static boolean isMessagePackage(String pkg) {
+        if (pkg == null) return false;
+        for (int i = 0; i < MESSAGE_PKGS.length; i++) {
+            if (MESSAGE_PKGS[i].equals(pkg)) return true;
+        }
+        return false;
+    }
+
+    public static String appLabelForPackage(String pkg) {
+        if (pkg == null) return null;
+        if ("com.tencent.mm".equals(pkg)) return "微信";
+        if ("com.tencent.mobileqq".equals(pkg)) return "QQ";
+        if ("com.tencent.tim".equals(pkg)) return "TIM";
+        if ("com.tencent.qqlite".equals(pkg)) return "QQ轻聊版";
+        if ("com.tencent.mobileqqi".equals(pkg)) return "QQ";
+        if ("com.xtc.watch".equals(pkg)) return "小天才";
+        if ("com.xiaomi.smarthome".equals(pkg)) return "米家";
+        if ("com.android.mms".equals(pkg)
+                || "com.google.android.apps.messaging".equals(pkg)
+                || "com.samsung.android.messaging".equals(pkg)) return "信息";
+        if ("com.tencent.wework".equals(pkg)) return "企业微信";
+        if ("com.alibaba.android.rimet".equals(pkg)) return "钉钉";
+        if ("com.ss.android.lark".equals(pkg)) return "飞书";
+        if ("com.tencent.wemeet.app".equals(pkg)) return "腾讯会议";
+        if ("us.zoom.videomeetings".equals(pkg)) return "Zoom";
+        if ("com.teamtalk.im".equals(pkg)) return "TeamTalk";
+        return null;
     }
 
     public static void setMessageListener(MessageListener l) {
@@ -154,18 +220,8 @@ public class CarPlayNotificationListener extends NotificationListenerService {
 
         if (sbn.isOngoing()) return;
 
-        String appLabel;
-        if ("com.tencent.mm".equals(pkg)) {
-            appLabel = "微信";
-        } else if ("com.tencent.mobileqq".equals(pkg)) {
-            appLabel = "QQ";
-        } else if ("com.android.mms".equals(pkg)
-                || "com.google.android.apps.messaging".equals(pkg)
-                || "com.samsung.android.messaging".equals(pkg)) {
-            appLabel = "信息";
-        } else {
-            return;
-        }
+        String appLabel = appLabelForPackage(pkg);
+        if (appLabel == null) return;
 
         Bundle extras = notification.extras;
         if (extras == null) return;
@@ -241,12 +297,18 @@ public class CarPlayNotificationListener extends NotificationListenerService {
         String stateTitle = trimmedTitle;
         String stateSubtitle = trimmedText;
 
-        if ("com.autonavi.minimap".equals(pkg)) {
+        if ("com.autonavi.minimap".equals(pkg)
+                || "com.autonavi.amapauto".equals(pkg)) {
             appLabel = "高德导航";
             category = "nav";
             accentColor = COLOR_NAV;
         } else if ("com.baidu.BaiduMap".equals(pkg)) {
             appLabel = "百度导航";
+            category = "nav";
+            accentColor = COLOR_NAV;
+        } else if ("com.tencent.map".equals(pkg)
+                || "com.tencent.wecarnavi".equals(pkg)) {
+            appLabel = "腾讯地图";
             category = "nav";
             accentColor = COLOR_NAV;
         } else if (isTimerPackage(pkg)) {
@@ -368,6 +430,7 @@ public class CarPlayNotificationListener extends NotificationListenerService {
 
     private static String deliveryLabelFor(String pkg) {
         if ("com.sankuai.meituan".equals(pkg)) return "美团";
+        if ("com.meituan.phoenix".equals(pkg)) return "美团";
         if ("me.ele".equals(pkg)) return "饿了么";
         if ("com.sdu.didi.psnger".equals(pkg)) return "滴滴出行";
         if ("com.jingdong.app.mall".equals(pkg)) return "京东";

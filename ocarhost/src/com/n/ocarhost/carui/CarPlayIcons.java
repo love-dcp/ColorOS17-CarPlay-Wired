@@ -533,6 +533,60 @@ public final class CarPlayIcons {
         } else if ("auraplay".equals(id)) {
             topColor = 0xFF2563EB;
             bottomColor = 0xFF7C3AED;
+        } else if ("baidumap".equals(id)) {
+            topColor = 0xFF2B7BFF;
+            bottomColor = 0xFF0A4FD6;
+        } else if ("tencentmap".equals(id)) {
+            topColor = 0xFF1CC68C;
+            bottomColor = 0xFF0B8A5E;
+        } else if ("netease".equals(id)) {
+            topColor = 0xFFE60026;
+            bottomColor = 0xFFB8001D;
+        } else if ("kugou".equals(id)) {
+            topColor = 0xFF1E9BFF;
+            bottomColor = 0xFF0066E6;
+        } else if ("kuwo".equals(id)) {
+            topColor = 0xFFFFB800;
+            bottomColor = 0xFFFF7A00;
+        } else if ("migu".equals(id)) {
+            topColor = 0xFFE8267E;
+            bottomColor = 0xFF9C16C2;
+        } else if ("ximalaya".equals(id)) {
+            topColor = 0xFFFF6842;
+            bottomColor = 0xFFE63E1E;
+        } else if ("yunting".equals(id)) {
+            topColor = 0xFFE63946;
+            bottomColor = 0xFFB81D2A;
+        } else if ("fanqiefm".equals(id)) {
+            topColor = 0xFFFF5E3A;
+            bottomColor = 0xFFE63B19;
+        } else if ("fanshu".equals(id)) {
+            topColor = 0xFFD98A2B;
+            bottomColor = 0xFFA85E12;
+        } else if ("qingting".equals(id)) {
+            topColor = 0xFFFF4B55;
+            bottomColor = 0xFFD62432;
+        } else if ("ifengfm".equals(id)) {
+            topColor = 0xFFE84A27;
+            bottomColor = 0xFFC02D12;
+        } else if ("wemeet".equals(id)) {
+            topColor = 0xFF1A73FF;
+            bottomColor = 0xFF0052D9;
+        } else if ("feishu".equals(id)) {
+            topColor = 0xFF00D6B9;
+            bottomColor = 0xFF2B6EFF;
+        } else if ("dingtalk".equals(id)) {
+            topColor = 0xFF0089FF;
+            bottomColor = 0xFF0062D6;
+        } else if ("zoom".equals(id)) {
+            topColor = 0xFF2D8CFF;
+            bottomColor = 0xFF0E68E0;
+        } else if ("smarthome".equals(id)) {
+            topColor = 0xFF1ED2A0;
+            bottomColor = 0xFF0FA87E;
+        } else if ("weather".equals(id)) {
+            topColor = 0xFF47B5FF;
+            bottomColor = 0xFF1B6EF3;
         } else if ("phone".equals(id)) {
             topColor = 0xFF34C759;
             bottomColor = 0xFF24A948;
@@ -554,6 +608,9 @@ public final class CarPlayIcons {
         } else if ("wallpaper".equals(id)) {
             topColor = 0xFF5E5CE6;
             bottomColor = 0xFF0A84FF;
+        } else if ("oem".equals(id)) {
+            topColor = darkMode ? 0xFF3A4456 : 0xFF4A5870;
+            bottomColor = darkMode ? 0xFF1C222D : 0xFF283142;
         } else if ("exit".equals(id)) {
             topColor = 0xFF9A9AA0;
             bottomColor = 0xFF55555C;
@@ -604,6 +661,42 @@ public final class CarPlayIcons {
             drawQishui(c, cx, cy, s, fill, stroke, path);
         } else if ("auraplay".equals(id)) {
             drawAuraPlay(c, cx, cy, s, fill, stroke, path);
+        } else if ("baidumap".equals(id)) {
+            drawBaiduMap(c, cx, cy, s, fill, stroke, path, r);
+        } else if ("tencentmap".equals(id)) {
+            drawTencentMap(c, cx, cy, s, fill, stroke, path, r);
+        } else if ("netease".equals(id)) {
+            drawNetease(c, cx, cy, s, fill, stroke, path);
+        } else if ("kugou".equals(id)) {
+            drawKugou(c, cx, cy, s, fill, stroke);
+        } else if ("kuwo".equals(id)) {
+            drawKuwo(c, cx, cy, s, fill, stroke, r);
+        } else if ("migu".equals(id)) {
+            drawMigu(c, cx, cy, s, fill, stroke, r);
+        } else if ("ximalaya".equals(id)) {
+            drawXimalaya(c, cx, cy, s, fill, stroke, path);
+        } else if ("yunting".equals(id)) {
+            drawYunting(c, cx, cy, s, fill, stroke, r);
+        } else if ("fanqiefm".equals(id)) {
+            drawFanqiefm(c, cx, cy, s, fill, stroke, r);
+        } else if ("fanshu".equals(id)) {
+            drawFanshu(c, cx, cy, s, fill, path);
+        } else if ("qingting".equals(id)) {
+            drawQingting(c, cx, cy, s, fill, stroke, path);
+        } else if ("ifengfm".equals(id)) {
+            drawIfengfm(c, cx, cy, s, fill, stroke, r);
+        } else if ("wemeet".equals(id)) {
+            drawWemeet(c, cx, cy, s, fill, path, r);
+        } else if ("feishu".equals(id)) {
+            drawFeishu(c, cx, cy, s, fill, path);
+        } else if ("dingtalk".equals(id)) {
+            drawDingtalk(c, cx, cy, s, fill, path);
+        } else if ("zoom".equals(id)) {
+            drawZoom(c, cx, cy, s, fill, r);
+        } else if ("smarthome".equals(id)) {
+            drawSmarthome(c, cx, cy, s, fill, stroke, path, r);
+        } else if ("weather".equals(id)) {
+            drawWeather(c, cx, cy, s, fill, stroke, r);
         } else if ("phone".equals(id)) {
             drawPhone(c, cx, cy, s, fill);
         } else if ("nowplaying".equals(id)) {
@@ -618,6 +711,8 @@ public final class CarPlayIcons {
             drawSettings(c, cx, cy, s, fill, stroke, r);
         } else if ("wallpaper".equals(id)) {
             drawWallpaper(c, cx, cy, s, fill, stroke, path, r);
+        } else if ("oem".equals(id)) {
+            drawOem(c, cx, cy, s, fill, stroke, path, r);
         } else if ("exit".equals(id)) {
             drawExit(c, cx, cy, s, fill, r, path);
         } else {
@@ -739,6 +834,415 @@ public final class CarPlayIcons {
                 cx + 0.23f * s, cy + 0.17f * s, stroke);
         c.drawLine(cx + 0.30f * s, cy - 0.06f * s,
                 cx + 0.30f * s, cy + 0.06f * s, stroke);
+    }
+
+    private void drawBaiduMap(Canvas c, float cx, float cy, float s,
+                              Paint fill, Paint stroke, Path path, RectF r) {
+        fill.setColor(Color.WHITE);
+        stroke.setColor(0x55FFFFFF);
+        stroke.setStrokeWidth(s * 0.055f);
+        // Subtle white route ribbon behind the pin.
+        path.reset();
+        path.moveTo(cx - s * 0.28f, cy + s * 0.24f);
+        path.cubicTo(cx - s * 0.12f, cy + s * 0.06f,
+                cx + s * 0.04f, cy + s * 0.10f,
+                cx + s * 0.27f, cy - s * 0.12f);
+        c.drawPath(path, stroke);
+        // Crisp navigation pin with arrow cutout.
+        fill.setColor(Color.WHITE);
+        path.reset();
+        path.moveTo(cx, cy - s * 0.31f);
+        path.cubicTo(cx + s * 0.17f, cy - s * 0.31f,
+                cx + s * 0.22f, cy - s * 0.13f,
+                cx + s * 0.11f, cy + s * 0.02f);
+        path.lineTo(cx, cy + s * 0.25f);
+        path.lineTo(cx - s * 0.11f, cy + s * 0.02f);
+        path.cubicTo(cx - s * 0.22f, cy - s * 0.13f,
+                cx - s * 0.17f, cy - s * 0.31f,
+                cx, cy - s * 0.31f);
+        path.close();
+        c.drawPath(path, fill);
+        fill.setColor(0xFF2B7BFF);
+        c.drawCircle(cx, cy - s * 0.14f, s * 0.095f, fill);
+        fill.setColor(Color.WHITE);
+        path.reset();
+        path.moveTo(cx, cy - s * 0.21f);
+        path.lineTo(cx + s * 0.075f, cy - s * 0.075f);
+        path.lineTo(cx, cy - s * 0.115f);
+        path.lineTo(cx - s * 0.075f, cy - s * 0.075f);
+        path.close();
+        c.drawPath(path, fill);
+    }
+
+    private void drawTencentMap(Canvas c, float cx, float cy, float s,
+                                Paint fill, Paint stroke, Path path, RectF r) {
+        // White location pin body with compass needle inside.
+        fill.setColor(Color.WHITE);
+        path.reset();
+        path.moveTo(cx, cy - s * 0.31f);
+        path.cubicTo(cx + s * 0.18f, cy - s * 0.31f,
+                cx + s * 0.23f, cy - s * 0.12f,
+                cx + s * 0.12f, cy + s * 0.03f);
+        path.lineTo(cx, cy + s * 0.26f);
+        path.lineTo(cx - s * 0.12f, cy + s * 0.03f);
+        path.cubicTo(cx - s * 0.23f, cy - s * 0.12f,
+                cx - s * 0.18f, cy - s * 0.31f,
+                cx, cy - s * 0.31f);
+        path.close();
+        c.drawPath(path, fill);
+        fill.setColor(0xFF1CC68C);
+        c.drawCircle(cx, cy - s * 0.13f, s * 0.105f, fill);
+        stroke.setColor(Color.WHITE);
+        stroke.setStrokeWidth(s * 0.035f);
+        // Compass needle diamond.
+        path.reset();
+        path.moveTo(cx, cy - s * 0.215f);
+        path.lineTo(cx + s * 0.055f, cy - s * 0.075f);
+        path.lineTo(cx, cy - s * 0.13f);
+        path.lineTo(cx - s * 0.055f, cy - s * 0.075f);
+        path.close();
+        c.drawPath(path, fill);
+        c.drawCircle(cx, cy + s * 0.24f, s * 0.022f, fill);
+    }
+
+    private void drawNetease(Canvas c, float cx, float cy, float s,
+                             Paint fill, Paint stroke, Path path) {
+        fill.setColor(Color.WHITE);
+        stroke.setColor(Color.WHITE);
+        // Vinyl record ring.
+        stroke.setStrokeWidth(s * 0.05f);
+        c.drawCircle(cx, cy, s * 0.25f, stroke);
+        stroke.setStrokeWidth(s * 0.024f);
+        stroke.setColor(0xCCFFFFFF);
+        c.drawCircle(cx, cy, s * 0.165f, stroke);
+        // Treble note core.
+        fill.setColor(Color.WHITE);
+        c.drawCircle(cx - s * 0.045f, cy + s * 0.075f, s * 0.075f, fill);
+        stroke.setColor(Color.WHITE);
+        stroke.setStrokeWidth(s * 0.055f);
+        c.drawLine(cx + s * 0.010f, cy + s * 0.055f,
+                cx + s * 0.010f, cy - s * 0.175f, stroke);
+        stroke.setStrokeWidth(s * 0.05f);
+        path.reset();
+        path.moveTo(cx + s * 0.010f, cy - s * 0.175f);
+        path.quadTo(cx + s * 0.135f, cy - s * 0.135f,
+                cx + s * 0.085f, cy - s * 0.015f);
+        c.drawPath(path, stroke);
+    }
+
+    private void drawKugou(Canvas c, float cx, float cy, float s,
+                           Paint fill, Paint stroke) {
+        fill.setColor(Color.WHITE);
+        stroke.setColor(Color.WHITE);
+        stroke.setStrokeWidth(s * 0.075f);
+        // Bold geometric "K".
+        c.drawLine(cx - s * 0.135f, cy - s * 0.255f,
+                cx - s * 0.135f, cy + s * 0.255f, stroke);
+        c.drawLine(cx - s * 0.095f, cy + s * 0.010f,
+                cx + s * 0.135f, cy - s * 0.245f, stroke);
+        c.drawLine(cx - s * 0.055f, cy - s * 0.020f,
+                cx + s * 0.155f, cy + s * 0.255f, stroke);
+        // Music wave accent beside the K.
+        stroke.setStrokeWidth(s * 0.045f);
+        c.drawLine(cx + s * 0.225f, cy - s * 0.080f,
+                cx + s * 0.225f, cy + s * 0.080f, stroke);
+        c.drawCircle(cx + s * 0.225f, cy - s * 0.165f, s * 0.032f, fill);
+    }
+
+    private void drawKuwo(Canvas c, float cx, float cy, float s,
+                          Paint fill, Paint stroke, RectF r) {
+        fill.setColor(Color.WHITE);
+        stroke.setColor(Color.WHITE);
+        stroke.setStrokeWidth(s * 0.072f);
+        // Headphone band.
+        r.set(cx - s * 0.235f, cy - s * 0.270f,
+                cx + s * 0.235f, cy + s * 0.195f);
+        c.drawArc(r, 200f, 140f, false, stroke);
+        // Ear cups.
+        r.set(cx - s * 0.290f, cy - s * 0.035f,
+                cx - s * 0.160f, cy + s * 0.205f);
+        c.drawRoundRect(r, s * 0.065f, s * 0.065f, fill);
+        r.set(cx + s * 0.160f, cy - s * 0.035f,
+                cx + s * 0.290f, cy + s * 0.205f);
+        c.drawRoundRect(r, s * 0.065f, s * 0.065f, fill);
+        // Central audio wave.
+        stroke.setStrokeWidth(s * 0.042f);
+        c.drawLine(cx - s * 0.060f, cy + s * 0.060f,
+                cx - s * 0.060f, cy + s * 0.150f, stroke);
+        c.drawLine(cx, cy + s * 0.015f,
+                cx, cy + s * 0.195f, stroke);
+        c.drawLine(cx + s * 0.060f, cy + s * 0.060f,
+                cx + s * 0.060f, cy + s * 0.150f, stroke);
+    }
+
+    private void drawMigu(Canvas c, float cx, float cy, float s,
+                          Paint fill, Paint stroke, RectF r) {
+        fill.setColor(Color.WHITE);
+        stroke.setColor(Color.WHITE);
+        float bw = s * 0.068f;
+        float[] heights = {0.15f, 0.32f, 0.48f, 0.32f, 0.15f};
+        for (int i = 0; i < heights.length; i++) {
+            float x = cx + (i - 2) * s * 0.105f;
+            float h = s * heights[i];
+            r.set(x - bw * 0.5f, cy - h * 0.5f,
+                    x + bw * 0.5f, cy + h * 0.5f);
+            c.drawRoundRect(r, bw * 0.5f, bw * 0.5f, fill);
+        }
+    }
+
+    private void drawXimalaya(Canvas c, float cx, float cy, float s,
+                              Paint fill, Paint stroke, Path path) {
+        fill.setColor(Color.WHITE);
+        stroke.setColor(Color.WHITE);
+        // Mountain silhouette.
+        path.reset();
+        path.moveTo(cx - s * 0.31f, cy + s * 0.18f);
+        path.lineTo(cx - s * 0.10f, cy - s * 0.22f);
+        path.lineTo(cx + s * 0.01f, cy + s * 0.03f);
+        path.lineTo(cx + s * 0.11f, cy - s * 0.10f);
+        path.lineTo(cx + s * 0.30f, cy + s * 0.18f);
+        path.close();
+        c.drawPath(path, fill);
+        // Bright snow cap / waveform ridge.
+        fill.setColor(0xCCFFFFFF);
+        path.reset();
+        path.moveTo(cx - s * 0.10f, cy - s * 0.22f);
+        path.lineTo(cx - s * 0.035f, cy - s * 0.10f);
+        path.lineTo(cx - s * 0.10f, cy - s * 0.145f);
+        path.lineTo(cx - s * 0.16f, cy - s * 0.10f);
+        path.close();
+        c.drawPath(path, fill);
+        // Soft waveform ribbon along the base.
+        stroke.setColor(0xE6FFFFFF);
+        stroke.setStrokeWidth(s * 0.045f);
+        path.reset();
+        path.moveTo(cx - s * 0.24f, cy + s * 0.265f);
+        path.quadTo(cx - s * 0.12f, cy + s * 0.215f,
+                cx, cy + s * 0.265f);
+        path.quadTo(cx + s * 0.12f, cy + s * 0.315f,
+                cx + s * 0.24f, cy + s * 0.265f);
+        c.drawPath(path, stroke);
+    }
+
+    private void drawYunting(Canvas c, float cx, float cy, float s,
+                             Paint fill, Paint stroke, RectF r) {
+        fill.setColor(Color.WHITE);
+        stroke.setColor(Color.WHITE);
+        c.drawCircle(cx, cy, s * 0.085f, fill);
+        stroke.setStrokeWidth(s * 0.068f);
+        r.set(cx - s * 0.19f, cy - s * 0.19f, cx + s * 0.19f, cy + s * 0.19f);
+        c.drawArc(r, 135f, 90f, false, stroke);
+        c.drawArc(r, -45f, 90f, false, stroke);
+        r.set(cx - s * 0.32f, cy - s * 0.32f, cx + s * 0.32f, cy + s * 0.32f);
+        c.drawArc(r, 140f, 80f, false, stroke);
+        c.drawArc(r, -40f, 80f, false, stroke);
+    }
+
+    private void drawFanqiefm(Canvas c, float cx, float cy, float s,
+                              Paint fill, Paint stroke, RectF r) {
+        fill.setColor(Color.WHITE);
+        stroke.setColor(Color.WHITE);
+        stroke.setStrokeWidth(s * 0.075f);
+        r.set(cx - s * 0.25f, cy - s * 0.29f, cx + s * 0.25f, cy + s * 0.20f);
+        c.drawArc(r, 190f, 160f, false, stroke);
+        r.set(cx - s * 0.32f, cy - s * 0.04f, cx - s * 0.17f, cy + s * 0.21f);
+        c.drawRoundRect(r, s * 0.07f, s * 0.07f, fill);
+        r.set(cx + s * 0.17f, cy - s * 0.04f, cx + s * 0.32f, cy + s * 0.21f);
+        c.drawRoundRect(r, s * 0.07f, s * 0.07f, fill);
+        stroke.setStrokeWidth(s * 0.045f);
+        c.drawLine(cx - s * 0.07f, cy + s * 0.10f,
+                cx - s * 0.07f, cy + s * 0.18f, stroke);
+        c.drawLine(cx, cy + s * 0.04f, cx, cy + s * 0.20f, stroke);
+        c.drawLine(cx + s * 0.07f, cy + s * 0.10f,
+                cx + s * 0.07f, cy + s * 0.18f, stroke);
+    }
+
+    private void drawFanshu(Canvas c, float cx, float cy, float s,
+                            Paint fill, Path path) {
+        fill.setColor(Color.WHITE);
+        // Left open page.
+        path.reset();
+        path.moveTo(cx - s * 0.025f, cy - s * 0.19f);
+        path.cubicTo(cx - s * 0.11f, cy - s * 0.26f,
+                cx - s * 0.22f, cy - s * 0.26f,
+                cx - s * 0.30f, cy - s * 0.20f);
+        path.lineTo(cx - s * 0.30f, cy + s * 0.18f);
+        path.cubicTo(cx - s * 0.22f, cy + s * 0.12f,
+                cx - s * 0.11f, cy + s * 0.12f,
+                cx - s * 0.025f, cy + s * 0.19f);
+        path.close();
+        c.drawPath(path, fill);
+        // Right open page.
+        path.reset();
+        path.moveTo(cx + s * 0.025f, cy - s * 0.19f);
+        path.cubicTo(cx + s * 0.11f, cy - s * 0.26f,
+                cx + s * 0.22f, cy - s * 0.26f,
+                cx + s * 0.30f, cy - s * 0.20f);
+        path.lineTo(cx + s * 0.30f, cy + s * 0.18f);
+        path.cubicTo(cx + s * 0.22f, cy + s * 0.12f,
+                cx + s * 0.11f, cy + s * 0.12f,
+                cx + s * 0.025f, cy + s * 0.19f);
+        path.close();
+        c.drawPath(path, fill);
+    }
+
+    private void drawQingting(Canvas c, float cx, float cy, float s,
+                              Paint fill, Paint stroke, Path path) {
+        fill.setColor(Color.WHITE);
+        stroke.setColor(Color.WHITE);
+        stroke.setStrokeWidth(s * 0.068f);
+        path.reset();
+        path.moveTo(cx - s * 0.25f, cy + s * 0.16f);
+        path.quadTo(cx - s * 0.02f, cy + s * 0.12f,
+                cx + s * 0.22f, cy - s * 0.20f);
+        c.drawPath(path, stroke);
+        path.reset();
+        path.moveTo(cx - s * 0.25f, cy + s * 0.02f);
+        path.quadTo(cx, cy - s * 0.02f, cx + s * 0.24f, cy - s * 0.26f);
+        c.drawPath(path, stroke);
+        path.reset();
+        path.moveTo(cx - s * 0.20f, cy - s * 0.08f);
+        path.quadTo(cx - s * 0.02f, cy - s * 0.12f,
+                cx + s * 0.15f, cy - s * 0.28f);
+        c.drawPath(path, stroke);
+        fill.setColor(Color.WHITE);
+        c.drawCircle(cx - s * 0.24f, cy + s * 0.23f, s * 0.065f, fill);
+    }
+
+    private void drawIfengfm(Canvas c, float cx, float cy, float s,
+                             Paint fill, Paint stroke, RectF r) {
+        fill.setColor(Color.WHITE);
+        stroke.setColor(Color.WHITE);
+        r.set(cx - s * 0.115f, cy - s * 0.31f,
+                cx + s * 0.115f, cy + s * 0.05f);
+        c.drawRoundRect(r, s * 0.115f, s * 0.115f, fill);
+        stroke.setStrokeWidth(s * 0.062f);
+        r.set(cx - s * 0.21f, cy - s * 0.18f,
+                cx + s * 0.21f, cy + s * 0.16f);
+        c.drawArc(r, 0f, 180f, false, stroke);
+        c.drawLine(cx, cy + s * 0.16f, cx, cy + s * 0.27f, stroke);
+        c.drawLine(cx - s * 0.13f, cy + s * 0.27f,
+                cx + s * 0.13f, cy + s * 0.27f, stroke);
+        stroke.setStrokeWidth(s * 0.042f);
+        r.set(cx - s * 0.31f, cy - s * 0.33f,
+                cx + s * 0.31f, cy + s * 0.29f);
+        c.drawArc(r, 155f, 55f, false, stroke);
+        c.drawArc(r, -30f, 55f, false, stroke);
+    }
+
+    private void drawWemeet(Canvas c, float cx, float cy, float s,
+                            Paint fill, Path path, RectF r) {
+        fill.setColor(Color.WHITE);
+        r.set(cx - s * 0.31f, cy - s * 0.18f,
+                cx + s * 0.07f, cy + s * 0.18f);
+        c.drawRoundRect(r, s * 0.085f, s * 0.085f, fill);
+        path.reset();
+        path.moveTo(cx + s * 0.09f, cy - s * 0.03f);
+        path.lineTo(cx + s * 0.30f, cy - s * 0.17f);
+        path.lineTo(cx + s * 0.30f, cy + s * 0.17f);
+        path.lineTo(cx + s * 0.09f, cy + s * 0.03f);
+        path.close();
+        c.drawPath(path, fill);
+    }
+
+    private void drawFeishu(Canvas c, float cx, float cy, float s,
+                            Paint fill, Path path) {
+        fill.setColor(Color.WHITE);
+        // Upper wing of the paper plane.
+        path.reset();
+        path.moveTo(cx - s * 0.32f, cy + s * 0.03f);
+        path.lineTo(cx + s * 0.32f, cy - s * 0.25f);
+        path.lineTo(cx + s * 0.02f, cy + s * 0.05f);
+        path.close();
+        c.drawPath(path, fill);
+        // Lower wing of the paper plane.
+        path.reset();
+        path.moveTo(cx + s * 0.02f, cy + s * 0.08f);
+        path.lineTo(cx + s * 0.32f, cy - s * 0.25f);
+        path.lineTo(cx + s * 0.14f, cy + s * 0.29f);
+        path.close();
+        c.drawPath(path, fill);
+    }
+
+    private void drawDingtalk(Canvas c, float cx, float cy, float s,
+                              Paint fill, Path path) {
+        fill.setColor(Color.WHITE);
+        path.reset();
+        path.moveTo(cx - s * 0.30f, cy - s * 0.24f);
+        path.lineTo(cx + s * 0.06f, cy - s * 0.10f);
+        path.lineTo(cx + s * 0.19f, cy - s * 0.24f);
+        path.lineTo(cx + s * 0.10f, cy - s * 0.02f);
+        path.lineTo(cx + s * 0.30f, cy - s * 0.10f);
+        path.lineTo(cx - s * 0.04f, cy + s * 0.27f);
+        path.lineTo(cx + s * 0.04f, cy + s * 0.05f);
+        path.lineTo(cx - s * 0.14f, cy + s * 0.10f);
+        path.close();
+        c.drawPath(path, fill);
+    }
+
+    private void drawZoom(Canvas c, float cx, float cy, float s,
+                          Paint fill, RectF r) {
+        fill.setColor(Color.WHITE);
+        r.set(cx - s * 0.31f, cy - s * 0.20f,
+                cx + s * 0.08f, cy + s * 0.20f);
+        c.drawRoundRect(r, s * 0.13f, s * 0.13f, fill);
+        r.set(cx + s * 0.10f, cy - s * 0.14f,
+                cx + s * 0.32f, cy + s * 0.14f);
+        c.drawRoundRect(r, s * 0.11f, s * 0.11f, fill);
+    }
+
+    private void drawSmarthome(Canvas c, float cx, float cy, float s,
+                               Paint fill, Paint stroke, Path path, RectF r) {
+        fill.setColor(Color.WHITE);
+        stroke.setColor(Color.WHITE);
+        stroke.setStrokeWidth(s * 0.075f);
+        path.reset();
+        path.moveTo(cx - s * 0.25f, cy - s * 0.02f);
+        path.lineTo(cx, cy - s * 0.26f);
+        path.lineTo(cx + s * 0.25f, cy - s * 0.02f);
+        c.drawPath(path, stroke);
+        stroke.setStrokeWidth(s * 0.055f);
+        r.set(cx - s * 0.185f, cy - s * 0.02f,
+                cx + s * 0.185f, cy + s * 0.245f);
+        c.drawRoundRect(r, s * 0.055f, s * 0.055f, stroke);
+        fill.setColor(Color.WHITE);
+        path.reset();
+        path.moveTo(cx, cy + s * 0.035f);
+        path.lineTo(cx + s * 0.085f, cy + s * 0.07f);
+        path.lineTo(cx + s * 0.075f, cy + s * 0.15f);
+        path.quadTo(cx + s * 0.045f, cy + s * 0.19f,
+                cx, cy + s * 0.205f);
+        path.quadTo(cx - s * 0.045f, cy + s * 0.19f,
+                cx - s * 0.075f, cy + s * 0.15f);
+        path.lineTo(cx - s * 0.085f, cy + s * 0.07f);
+        path.close();
+        c.drawPath(path, fill);
+    }
+
+    private void drawWeather(Canvas c, float cx, float cy, float s,
+                             Paint fill, Paint stroke, RectF r) {
+        // Warm glowing sun.
+        fill.setColor(0x33FFD54F);
+        c.drawCircle(cx + s * 0.115f, cy - s * 0.115f, s * 0.285f, fill);
+        fill.setColor(0x66FFD54F);
+        c.drawCircle(cx + s * 0.115f, cy - s * 0.115f, s * 0.215f, fill);
+        fill.setColor(0xFFFFD54F);
+        c.drawCircle(cx + s * 0.115f, cy - s * 0.115f, s * 0.150f, fill);
+        fill.setColor(0xFFFFE082);
+        c.drawCircle(cx + s * 0.085f, cy - s * 0.145f, s * 0.060f, fill);
+        // Soft translucent white cloud.
+        fill.setColor(0xF2FFFFFF);
+        c.drawCircle(cx - s * 0.155f, cy + s * 0.105f, s * 0.150f, fill);
+        c.drawCircle(cx + s * 0.005f, cy + s * 0.045f, s * 0.185f, fill);
+        fill.setColor(0xE6FFFFFF);
+        c.drawCircle(cx + s * 0.165f, cy + s * 0.105f, s * 0.125f, fill);
+        r.set(cx - s * 0.245f, cy + s * 0.085f,
+                cx + s * 0.235f, cy + s * 0.235f);
+        c.drawRoundRect(r, s * 0.075f, s * 0.075f, fill);
+        fill.setColor(0xCCFFFFFF);
+        r.set(cx - s * 0.165f, cy + s * 0.150f,
+                cx + s * 0.160f, cy + s * 0.240f);
+        c.drawRoundRect(r, s * 0.045f, s * 0.045f, fill);
     }
 
     private void drawPhone(Canvas c, float cx, float cy, float s, Paint fill) {
@@ -868,6 +1372,85 @@ public final class CarPlayIcons {
         path.lineTo(cx + s * 0.24f, cy + s * 0.18f);
         path.close();
         c.drawPath(path, fill);
+    }
+
+    private void drawOem(Canvas c, float cx, float cy, float s,
+                         Paint fill, Paint stroke, Path path, RectF r) {
+        // Subtle curved return-to-car arrow arc above the car emblem.
+        stroke.setStyle(Paint.Style.STROKE);
+        stroke.setStrokeCap(Paint.Cap.ROUND);
+        stroke.setStrokeJoin(Paint.Join.ROUND);
+        stroke.setStrokeWidth(s * 0.024f);
+        stroke.setColor(0x4DFFFFFF);
+        path.reset();
+        path.moveTo(cx - s * 0.27f, cy - s * 0.23f);
+        path.cubicTo(cx - s * 0.17f, cy - s * 0.34f,
+                cx + s * 0.17f, cy - s * 0.34f,
+                cx + s * 0.28f, cy - s * 0.22f);
+        c.drawPath(path, stroke);
+        stroke.setColor(0x80FFFFFF);
+        c.drawLine(cx + s * 0.28f, cy - s * 0.22f,
+                cx + s * 0.19f, cy - s * 0.25f, stroke);
+        c.drawLine(cx + s * 0.28f, cy - s * 0.22f,
+                cx + s * 0.23f, cy - s * 0.13f, stroke);
+
+        // Roof / windshield trapezoid silhouette in crisp white.
+        fill.setStyle(Paint.Style.FILL);
+        fill.setColor(Color.WHITE);
+        path.reset();
+        path.moveTo(cx - s * 0.16f, cy - s * 0.20f);
+        path.lineTo(cx + s * 0.16f, cy - s * 0.20f);
+        path.lineTo(cx + s * 0.23f, cy - s * 0.03f);
+        path.lineTo(cx - s * 0.23f, cy - s * 0.03f);
+        path.close();
+        c.drawPath(path, fill);
+
+        // Dark windshield inset gives the front-view car its silhouette.
+        fill.setColor(darkMode ? 0xE61C222D : 0xE6283142);
+        path.reset();
+        path.moveTo(cx - s * 0.125f, cy - s * 0.168f);
+        path.lineTo(cx + s * 0.125f, cy - s * 0.168f);
+        path.lineTo(cx + s * 0.18f, cy - s * 0.058f);
+        path.lineTo(cx - s * 0.18f, cy - s * 0.058f);
+        path.close();
+        c.drawPath(path, fill);
+
+        // Rounded car body.
+        fill.setColor(Color.WHITE);
+        r.set(cx - s * 0.29f, cy - s * 0.068f,
+                cx + s * 0.29f, cy + s * 0.125f);
+        c.drawRoundRect(r, s * 0.065f, s * 0.065f, fill);
+
+        // Wheel pedestals.
+        r.set(cx - s * 0.255f, cy + s * 0.078f,
+                cx - s * 0.135f, cy + s * 0.205f);
+        c.drawRoundRect(r, s * 0.038f, s * 0.038f, fill);
+        r.set(cx + s * 0.135f, cy + s * 0.078f,
+                cx + s * 0.255f, cy + s * 0.205f);
+        c.drawRoundRect(r, s * 0.038f, s * 0.038f, fill);
+
+        // Front grille accent.
+        fill.setColor(darkMode ? 0xB31C222D : 0xB3283142);
+        r.set(cx - s * 0.125f, cy + s * 0.038f,
+                cx + s * 0.125f, cy + s * 0.090f);
+        c.drawRoundRect(r, s * 0.026f, s * 0.026f, fill);
+
+        // Two glowing circular headlights.
+        float hx = s * 0.205f;
+        float hy = cy + s * 0.014f;
+        fill.setColor(0x66AEE8FF);
+        c.drawCircle(cx - hx, hy, s * 0.064f, fill);
+        c.drawCircle(cx + hx, hy, s * 0.064f, fill);
+        fill.setColor(0xCC1C222D);
+        c.drawCircle(cx - hx, hy, s * 0.045f, fill);
+        c.drawCircle(cx + hx, hy, s * 0.045f, fill);
+        fill.setColor(0xFFD8F3FF);
+        c.drawCircle(cx - hx, hy, s * 0.031f, fill);
+        c.drawCircle(cx + hx, hy, s * 0.031f, fill);
+        fill.setColor(Color.WHITE);
+        c.drawCircle(cx - hx, hy, s * 0.015f, fill);
+        c.drawCircle(cx + hx, hy, s * 0.015f, fill);
+        fill.setStyle(Paint.Style.FILL);
     }
 
     private void drawExit(Canvas c, float cx, float cy, float s,
